@@ -343,6 +343,51 @@ for _, st in ipairs({
       end)
     end)
 
+    if st == "postgres" then
+      describe("[#postgres] storage: time zone", function()
+        local pgmoon = require "pgmoon"
+        local tz_storage
+
+        local function exec(sql)
+          local pg = pgmoon.new({
+            user = storage_configs.postgres.username,
+            password = storage_configs.postgres.password,
+            database = storage_configs.postgres.database,
+          })
+          assert(pg:connect())
+          assert(pg:query(sql))
+          pg:disconnect()
+        end
+
+        lazy_setup(function()
+          exec("ALTER DATABASE test SET timezone TO 'Asia/Tokyo'")
+          -- a pool of its own, so that new connections use the time zone
+          tz_storage = utils.load_storage("postgres", {
+            postgres = {
+              username = storage_configs.postgres.username,
+              password = storage_configs.postgres.password,
+              database = storage_configs.postgres.database,
+              pool = "timezone",
+            },
+          })
+        end)
+
+        lazy_teardown(function()
+          exec("ALTER DATABASE test RESET timezone")
+        end)
+
+        it("metadata is found when the database time zone is not UTC", function()
+          local metadata = { audiences = { "foo" }, subjects = { "john" } }
+          assert(tz_storage:set(name, key, value, long_ttl, current_time, nil, nil, metadata))
+
+          local sessions = tz_storage:read_metadata(name, "foo", "john", time())
+          assert.truthy(sessions and sessions[key])
+
+          tz_storage:delete(name, key, current_time, metadata)
+        end)
+      end)
+    end
+
     describe("[#" .. st .. "] storage: DELETE", function()
       local audiences = { "foo" }
       local subjects = { "john" }

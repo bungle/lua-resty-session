@@ -61,11 +61,11 @@ local ADD = "INSERT INTO %s AS t (sid, name, data, exp) VALUES ('%s', '%s', '%s'
 local SET_META_PREFIX = "INSERT INTO %s (aud, sub, sid) VALUES "
 local SET_META_VALUES = "('%s', '%s', '%s')"
 local SET_META_SUFFIX = " ON CONFLICT DO NOTHING"
-local GET_META = "SELECT sid, exp FROM %s JOIN %s USING (sid) WHERE aud = '%s' AND sub = '%s' AND exp >= TO_TIMESTAMP(%d)"
+local GET_META = "SELECT sid, exp FROM %s JOIN %s USING (sid) WHERE aud = '%s' AND sub = '%s' AND exp >= TO_TIMESTAMP(%d) AT TIME ZONE 'UTC'"
 local GET = "SELECT data FROM %s WHERE sid = '%s' AND exp >= TO_TIMESTAMP(%d) AT TIME ZONE 'UTC'"
 local EXPIRE = "UPDATE %s SET exp = TO_TIMESTAMP(%d) AT TIME ZONE 'UTC' WHERE sid = '%s' AND exp > TO_TIMESTAMP(%d) AT TIME ZONE 'UTC'"
 local DELETE = "DELETE FROM %s WHERE sid = '%s'"
-local CLEANUP = "DELETE FROM %s WHERE exp < TO_TIMESTAMP(%d)"
+local CLEANUP = "DELETE FROM %s WHERE exp < TO_TIMESTAMP(%d) AT TIME ZONE 'UTC'"
 
 
 local SQL = buffer.new()
@@ -356,6 +356,7 @@ function storage.new(configuration)
       database = database,
       socket_type = "nginx",
       pool = pool,
+      pool_name = pool, -- pgmoon reads the pool name from pool_name
       pool_size = pool_size,
       backlog = backlog,
       ssl = ssl,
