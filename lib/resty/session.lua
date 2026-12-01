@@ -1455,7 +1455,7 @@ local function save(self, state, remember)
       end
     end
 
-    local store_ttl = get_store_ttl(self, remember, creation_time, current_time)
+    local store_ttl = get_store_ttl(self, remember, current_time, creation_time)
     local store_metadata = get_store_metadata(self)
 
     local ok, err = storage:set(cookie_name, key, data, store_ttl, current_time, old_key, self.stale_ttl, store_metadata)
@@ -1547,11 +1547,13 @@ local function save_info(self, data, remember)
   end
 
   local current_time = time()
-  local store_ttl = get_store_ttl(self, false, current_time, meta.creation_time, meta.rolling_offset)
+  local store_ttl = get_store_ttl(self, remember, current_time, meta.creation_time, meta.rolling_offset)
   local ok, err = self.storage:set(cookie_name, key, data, store_ttl, current_time)
   if not ok then
     return nil, errmsg(err, "unable to store session info")
   end
+
+  return true
 end
 
 
@@ -1968,7 +1970,7 @@ function info_mt:save()
 
   if get_remember(session) then
     if not session.remember_meta then
-      local remembered = open(self, true, true)
+      local remembered = open(session, true, true)
       if not remembered then
         return save(session, nil, true)
       end
