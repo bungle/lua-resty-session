@@ -2561,8 +2561,8 @@ end
 ---
 -- Check whether the request carried an existing session.
 --
--- Returns `true` when `session:open` succeeded (the same as the `exists`
--- value of `session.open` and `session.start`), and keeps returning it after
+-- Returns `true` when @{instance:open|session:open} succeeded (the same as the `exists`
+-- value of @{module.open|session.open} and @{module.start|session.start}), and keeps returning it after
 -- the session is saved, logged out, or destroyed.
 --
 -- @function instance:is_existing
@@ -2577,7 +2577,7 @@ end
 --
 -- A stale session was exchanged by another request (with `exchange_once`).
 -- It can still be read, touched, refreshed, logged out, and destroyed, but
--- not saved: `session:save` returns `nil, "session is stale"`, and
+-- not saved: @{instance:save|session:save} returns `nil, "session is stale"`, and
 -- `session:touch` and `session:refresh` do nothing.
 --
 -- With server-side storage, a session is only known to be stale after it is
@@ -3054,7 +3054,7 @@ end
 
 
 local session = {
-  _VERSION = "4.3.0",
+  _VERSION = "4.4.0",
   metatable = metatable,
 }
 
@@ -3104,7 +3104,7 @@ local session = {
 -- @field request_headers Set of headers to send to upstream, use `id`, `audience`, `subject`, `timeout`, `idling-timeout`, `rolling-timeout`, `absolute-timeout`. E.g. `{ "id", "timeout" }` will set `Session-Id` and `Session-Timeout` request headers when `set_headers` is called.
 -- @field response_headers Set of headers to send to downstream, use `id`, `audience`, `subject`, `timeout`, `idling-timeout`, `rolling-timeout`, `absolute-timeout`. E.g. `{ "id", "timeout" }` will set `Session-Id` and `Session-Timeout` response headers when `set_headers` is called.
 -- @field storage Storage is responsible of storing session data, use `nil` or `"cookie"` (data is stored in cookie), `"dshm"`, `"file"`, `"memcached"`, `"mysql"`, `"postgres"`, `"redis"`, or `"shm"`, or give a name of custom module (`"custom-storage"`), or a `table` that implements session storage interface (defaults to `nil`)
--- @field revocation Storage used for cookie session revocation records, use `nil` or `false` to disable, `"dshm"`, `"file"`, `"memcached"`, `"mysql"`, `"postgres"`, `"redis"`, or `"shm"`, a custom storage module name, or a storage `table` with `set`/`get` methods (defaults to `nil`)
+-- @field revocation Storage used for cookie session revocation records, use `nil` or `false` to disable, `"dshm"`, `"file"`, `"memcached"`, `"mysql"`, `"postgres"`, `"redis"`, or `"shm"`, a custom storage module name, or a storage `table` with set and get methods (defaults to `nil`)
 -- @field revocation_fail_mode Behavior when the revocation store is unreachable, use `"open"` (treat as not revoked) or `"closed"` (reject the session) (defaults to `"open"`)
 -- @field revocation_cache_ttl Worker-local TTL for successful revocation lookups (`true`/`false`); `0` disables (defaults to `5`) (in seconds)
 -- @field revocation_error_cache_ttl Worker-local TTL for revocation store errors; `0` disables (defaults to `5`) (in seconds)
@@ -3585,7 +3585,7 @@ end
 -- audiences.
 --
 -- When there is only a single audience, then this can be considered
--- equal to `session.destroy`.
+-- equal to @{module.destroy|session.destroy}.
 --
 -- When the last audience is logged out, the cookie will be destroyed
 -- as well and invalidated on a client.
