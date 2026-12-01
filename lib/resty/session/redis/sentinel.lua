@@ -14,6 +14,7 @@ local null = ngx.null
 
 
 local SET = common.SET
+local ADD = common.ADD
 local GET = common.GET
 local UNLINK = common.UNLINK
 local READ_METADATA = common.READ_METADATA
@@ -73,6 +74,22 @@ end
 -- @treturn string error message
 function metatable:set(...)
   return exec(self, SET, ...)
+end
+
+
+---
+-- Store session data only if the key does not exist.
+--
+-- @function instance:add
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when added, `false` when the key already exists
+-- @treturn string error message
+function metatable:add(...)
+  return exec(self, ADD, ...)
 end
 
 

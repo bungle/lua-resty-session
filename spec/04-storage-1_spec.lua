@@ -168,6 +168,88 @@ for _, st in ipairs({
       end)
     end)
 
+    describe("[#" .. st .. "] storage: ADD", function()
+      after_each(function()
+        storage:delete(name, key, current_time)
+      end)
+
+      it("ADD: adds a missing key", function()
+        if not storage.add then
+          return
+        end
+
+        local ok, err = storage:add(name, key, value, long_ttl, current_time)
+        assert.is_true(ok)
+        assert.is_nil(err)
+
+        local v = storage:get(name, key, current_time)
+        assert.equals(value, v)
+      end)
+
+      it("ADD: does not overwrite an existing key", function()
+        if not storage.add then
+          return
+        end
+
+        local ok = storage:add(name, key, value, long_ttl, current_time)
+        assert.is_true(ok)
+
+        local err
+        ok, err = storage:add(name, key, "other_value", long_ttl, current_time)
+        assert.is_false(ok)
+        assert.is_nil(err)
+
+        local v = storage:get(name, key, current_time)
+        assert.equals(value, v)
+      end)
+
+      it("ADD: does not overwrite a key written with SET", function()
+        if not storage.add then
+          return
+        end
+
+        local ok = storage:set(name, key, value, long_ttl, current_time)
+        assert.is_not_nil(ok)
+
+        ok = storage:add(name, key, "other_value", long_ttl, current_time)
+        assert.is_false(ok)
+
+        local v = storage:get(name, key, current_time)
+        assert.equals(value, v)
+      end)
+
+      it("ADD: adds a key again after the previous one expired", function()
+        if not storage.add then
+          return
+        end
+
+        local ok = storage:add(name, key, value, short_ttl, current_time)
+        assert.is_true(ok)
+
+        sleep(short_ttl + 1)
+
+        ok = storage:add(name, key, "other_value", long_ttl, time())
+        assert.is_true(ok)
+
+        local v = storage:get(name, key, time())
+        assert.equals("other_value", v)
+      end)
+
+      it("ADD: ttl works as expected", function()
+        if not storage.add then
+          return
+        end
+
+        local ok = storage:add(name, key, value, short_ttl, current_time)
+        assert.is_true(ok)
+
+        sleep(short_ttl + 1)
+
+        local v = storage:get(name, key, time())
+        assert.is_nil(v)
+      end)
+    end)
+
     describe("[#" .. st .. "] storage: DELETE", function()
       local audiences = { "foo" }
       local subjects = { "john" }

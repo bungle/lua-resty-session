@@ -188,6 +188,31 @@ end
 
 
 ---
+-- Store session data only if the key does not exist.
+--
+-- @function instance:add
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when added, `false` when the key already exists
+-- @treturn string error message
+function metatable:add(name, key, value, ttl, current_time) -- luacheck: ignore
+  local ok, err = self.dict:add(get_name(self, name, key), value, ttl)
+  if ok then
+    return true
+  end
+
+  if err == "exists" then
+    return false
+  end
+
+  return nil, err
+end
+
+
+---
 -- Retrieve session data.
 --
 -- @function instance:get
