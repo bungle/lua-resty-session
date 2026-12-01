@@ -9,6 +9,9 @@ All notable changes to `lua-resty-session` will be documented in this file.
 - feat(storage): atomic `add` in all the built-in storages
 
 ### Fixed
+- fix(session): with several audiences, session metadata stored the subjects as they are,
+  without encoding or hashing them, which allowed SQL injection with the mysql and postgres
+  storages (and broke saves with subjects that have quotes) when `store_metadata` was enabled
 - fix(session): `session.info:save` returned `nil` on success and did not save the info
   of the remember session (since 4.0.0)
 - fix(session): stored sessions were not limited to the absolute timeout (since 4.1.0)
