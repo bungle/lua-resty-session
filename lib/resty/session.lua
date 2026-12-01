@@ -396,11 +396,26 @@ local function get_revocation_cache_key(cookie_name, key)
 end
 
 
-local function revocation_cache_get(cookie_name, key)
-  local cache_key = get_revocation_cache_key(cookie_name, key)
-  local value = REVOCATION_CACHE:get(cache_key)
-  if value == true or value == false or type(value) == "number" then
+-- revocation storage errors are cached apart for each fail mode, so that an error
+-- cached as not revoked in open fail mode is not used in closed fail mode
+local function get_revocation_error_cache_key(self, cookie_name, key)
+  return cookie_name .. ":" .. key .. ":" .. self.revocation_fail_mode
+end
+
+
+local function revocation_cache_get(self, cookie_name, key)
+  if not REVOCATION_CACHE then
+    return
+  end
+
+  local value = REVOCATION_CACHE:get(get_revocation_cache_key(cookie_name, key))
+  if value ~= nil then
     return value
+  end
+
+  value = REVOCATION_CACHE:get(get_revocation_error_cache_key(self, cookie_name, key))
+  if value == false then
+    return false
   end
 
   if value then
@@ -410,8 +425,18 @@ end
 
 
 local function revocation_cache_set(cookie_name, key, value, ttl)
-  local cache_key = get_revocation_cache_key(cookie_name, key)
-  return REVOCATION_CACHE:set(cache_key, value, ttl)
+  if REVOCATION_CACHE then
+    REVOCATION_CACHE:set(get_revocation_cache_key(cookie_name, key), value, ttl)
+  end
+end
+
+
+local function revocation_error_cache_set(self, cookie_name, key, value, ttl)
+  if REVOCATION_CACHE then
+    -- the state in the revocation storage is not known after an error
+    REVOCATION_CACHE:delete(get_revocation_cache_key(cookie_name, key))
+    REVOCATION_CACHE:set(get_revocation_error_cache_key(self, cookie_name, key), value, ttl)
+  end
 end
 
 
@@ -615,7 +640,7 @@ local function is_session_revoked(self, sid, cookie_name)
   local cache_ttl = self.revocation_cache_ttl
   local error_cache_ttl = self.revocation_error_cache_ttl
   if cache_ttl > 0 or error_cache_ttl > 0 then
-    local value, err = revocation_cache_get(cookie_name, key)
+    local value, err = revocation_cache_get(self, cookie_name, key)
     if err then
       return nil, err
     end
@@ -648,14 +673,14 @@ local function is_session_revoked(self, sid, cookie_name)
     local ok, revocation_err = handle_revocation_error(self, err, "unable to check session revocation")
     if not ok then
       if error_cache_ttl > 0 then
-        revocation_cache_set(cookie_name, key, revocation_err, error_cache_ttl)
+        revocation_error_cache_set(self, cookie_name, key, revocation_err, error_cache_ttl)
       end
 
       return nil, revocation_err
     end
 
     if error_cache_ttl > 0 then
-      revocation_cache_set(cookie_name, key, false, error_cache_ttl)
+      revocation_error_cache_set(self, cookie_name, key, false, error_cache_ttl)
     end
 
     return false, nil
@@ -735,7 +760,7 @@ local function mark_session_revoked(self, remember, meta)
         value = errmsg(err, "unable to check session revocation")
       end
 
-      revocation_cache_set(cookie_name, key, value, error_cache_ttl)
+      revocation_error_cache_set(self, cookie_name, key, value, error_cache_ttl)
     end
 
     return handle_revocation_error(self, err, "unable to mark session revoked")
@@ -3160,7 +3185,7 @@ function session.new(configuration)
 
   local cookie_flags = FLAGS_BUFFER:get()
 
-  if REVOCATION_CACHE == nil and revocation and revocation_cache_ttl > 0 then
+  if REVOCATION_CACHE == nil and revocation and (revocation_cache_ttl > 0 or revocation_error_cache_ttl > 0) then
     REVOCATION_CACHE = assert(require("resty.lrucache").new(1024))
   end
 

@@ -585,3 +585,73 @@ describe("session: revocation cache", function()
     reopened:close()
   end)
 end)
+
+
+describe("Revocation tests 1 session: revocation cache", function()
+  local cookie_name = "cache_cookie"
+
+  -- a fresh module, so that the worker-local cache starts empty
+  local function load_session()
+    package.loaded["resty.session"] = nil
+    return require "resty.session"
+  end
+
+  -- a revocation storage that is down for reads
+  local failing_revocation = {
+    get = function() return nil, "revocation storage down" end,
+    set = function() return true end,
+  }
+
+  local function create_session(s, configuration)
+    local cookies = {}
+    s.__set_ngx_header(cookies)
+    local instance = s.new(configuration)
+    instance:set("test_key", "test_data")
+    assert(instance:save())
+    return extract_cookie(cookie_name, cookies["Set-Cookie"])
+  end
+
+  local function open_session(s, session_cookie, configuration)
+    s.__set_ngx_var({
+      ["cookie_" .. cookie_name] = session_cookie,
+    })
+    return s.new(configuration):open()
+  end
+
+  it("works with only the error cache enabled", function()
+    local s = load_session()
+    s.init({
+      cookie_name = cookie_name,
+      storage = "cookie",
+      revocation = "shm",
+      shm = storage_configs.shm,
+      revocation_cache_ttl = 0,
+      revocation_error_cache_ttl = 5,
+    })
+
+    local session_cookie = create_session(s)
+    local ok, err = open_session(s, session_cookie)
+    assert.is_nil(err)
+    assert.is_true(ok)
+  end)
+
+  it("does not use an error cached in open fail mode in closed fail mode", function()
+    local s = load_session()
+    s.init({
+      cookie_name = cookie_name,
+      storage = "cookie",
+      revocation = failing_revocation,
+    })
+
+    local session_cookie = create_session(s)
+
+    -- open fail mode caches the error as not revoked
+    local ok, err = open_session(s, session_cookie, { revocation_fail_mode = "open" })
+    assert.is_nil(err)
+    assert.is_true(ok)
+
+    ok, err = open_session(s, session_cookie, { revocation_fail_mode = "closed" })
+    assert.is_nil(ok)
+    assert.equals("unable to check session revocation (revocation storage down)", err)
+  end)
+end)
