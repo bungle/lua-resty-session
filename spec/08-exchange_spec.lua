@@ -268,6 +268,35 @@ for _, case in ipairs(cases) do
       assert.is_nil(headers["Set-Cookie"])
     end)
 
+    it("touch of a session that another request exchanged sends no cookie", function()
+      local cookie = create_session()
+
+      -- opened before the other request exchanges it
+      local s1 = assert(open_session(cookie))
+      local s2 = assert(open_session(cookie))
+      assert(save_session(s1))
+
+      local headers = {}
+      session.__set_ngx_header(headers)
+      assert.is_true(s2:touch())
+      assert.is_nil(headers["Set-Cookie"])
+
+      local cookie2, err = save_session(s2)
+      assert.is_falsy(cookie2)
+      assert.equals("session is stale", err)
+    end)
+
+    it("touch of a session that was not exchanged sends a cookie", function()
+      local cookie = create_session()
+
+      local s = assert(open_session(cookie))
+
+      local headers = {}
+      session.__set_ngx_header(headers)
+      assert.is_true(s:touch())
+      assert.is_string(extract_cookie(headers["Set-Cookie"]))
+    end)
+
     it("destroy before save prevents the exchange", function()
       local cookie = create_session()
 
