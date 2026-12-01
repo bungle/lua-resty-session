@@ -20,7 +20,6 @@ local assert = assert
 local remove = table.remove
 local header = ngx.header
 local error = error
-local floor = math.ceil
 local time = ngx.time
 local byte = string.byte
 local find = string.find
@@ -1180,7 +1179,7 @@ local function open(self, remember, meta_only)
         for i = 2, cookie_chunks do
           local chunk = var["cookie_" .. cookie_name .. i]
           if not chunk then
-            return nil, errmsg(err, "missing session cookie chunk")
+            return nil, "missing session cookie chunk"
           end
 
           DATA_BUFFER:put(chunk)
@@ -2576,7 +2575,7 @@ function metatable:refresh()
   local rolling_elapsed = meta.timestamp - meta.creation_time - meta.rolling_offset
 
   if rolling_timeout > 0 then
-    if rolling_elapsed > floor(rolling_timeout * 0.75) then
+    if rolling_elapsed >= rolling_timeout * 0.75 then
       -- TODO: in case session was modified before calling this function, the possible remember me cookie needs to be saved too?
       local ok, err, stale = save(self)
       if not ok and stale then

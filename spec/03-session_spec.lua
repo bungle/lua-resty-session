@@ -2,6 +2,7 @@ local session = require "resty.session"
 
 
 local before_each = before_each
+local after_each = after_each
 local describe = describe
 local assert = assert
 local pcall = pcall
@@ -483,6 +484,58 @@ describe("Session", function()
                                                  encode_base64url(subject), ngx.time())
         assert.is_not_nil(next(sessions or {}))
       end
+    end)
+  end)
+
+  describe("session refresh", function()
+    local cookie_name = "refresh_cookie"
+    local real_time = ngx.time
+    local now
+
+    -- a fresh module with a clock that the test controls
+    local function load_session()
+      now = real_time()
+      ngx.time = function() return now end -- luacheck: ignore
+      package.loaded["resty.session"] = nil
+      local s = require "resty.session"
+      s.init({
+        cookie_name = cookie_name,
+        rolling_timeout = 4,
+        idling_timeout = 0,
+      })
+      return s
+    end
+
+    after_each(function()
+      ngx.time = real_time -- luacheck: ignore
+      package.loaded["resty.session"] = nil
+    end)
+
+    local function refresh(s, session_cookie)
+      s.__set_ngx_var({ ["cookie_" .. cookie_name] = session_cookie })
+      local headers = {}
+      s.__set_ngx_header(headers)
+      local instance = s.new()
+      assert(instance:open())
+      assert(instance:refresh())
+      return extract_cookie(cookie_name, headers["Set-Cookie"] or {})
+    end
+
+    it("renews the session when 75% of the rolling timeout is spent", function()
+      local s = load_session()
+
+      local headers = {}
+      s.__set_ngx_header(headers)
+      local instance = s.new()
+      instance:set("key", "value")
+      assert(instance:save())
+      local session_cookie = extract_cookie(cookie_name, headers["Set-Cookie"])
+
+      now = now + 2
+      assert.equals("", refresh(s, session_cookie))
+
+      now = now + 1
+      assert.is_not_equal("", refresh(s, session_cookie))
     end)
   end)
 
