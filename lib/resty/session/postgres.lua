@@ -57,6 +57,7 @@ local DEFAULT_TABLE = "sessions"
 
 
 local SET = "INSERT INTO %s (sid, name, data, exp) VALUES ('%s', '%s', '%s', TO_TIMESTAMP(%d) AT TIME ZONE 'UTC') ON CONFLICT (sid) DO UPDATE SET data = EXCLUDED.data, exp = EXCLUDED.exp"
+local ADD = "INSERT INTO %s AS t (sid, name, data, exp) VALUES ('%s', '%s', '%s', TO_TIMESTAMP(%d) AT TIME ZONE 'UTC') ON CONFLICT (sid) DO UPDATE SET name = EXCLUDED.name, data = EXCLUDED.data, exp = EXCLUDED.exp WHERE t.exp < TO_TIMESTAMP(%d) AT TIME ZONE 'UTC' RETURNING sid"
 local SET_META_PREFIX = "INSERT INTO %s (aud, sub, sid) VALUES "
 local SET_META_VALUES = "('%s', '%s', '%s')"
 local SET_META_SUFFIX = " ON CONFLICT DO NOTHING"
@@ -172,6 +173,27 @@ function metatable:set(name, key, value, ttl, current_time, old_key, stale_ttl, 
   end
 
   return exec(self, SQL:get())
+end
+
+
+---
+-- Store session data only if the key does not exist.
+--
+-- @function instance:add
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when added, `false` when the key already exists
+-- @treturn string error message
+function metatable:add(name, key, value, ttl, current_time)
+  local res, err = exec(self, fmt(ADD, self.table, key, name, value, ttl + current_time, current_time))
+  if not res then
+    return nil, err
+  end
+
+  return res[1] ~= nil
 end
 
 
