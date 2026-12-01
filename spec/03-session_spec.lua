@@ -344,6 +344,113 @@ describe("Session", function()
     end)
   end)
 
+  describe("session info", function()
+    local cookie_name          = "info_cookie"
+    local remember_cookie_name = "info_remember_cookie"
+
+    local function create_session(remember)
+      local headers = {}
+      session.__set_ngx_header(headers)
+      local s = session.new()
+      s:set_remember(remember)
+      s:set("key", "value")
+      assert(s:save())
+      s:close()
+      return extract_cookie(cookie_name, headers["Set-Cookie"]),
+             extract_cookie(remember_cookie_name, headers["Set-Cookie"])
+    end
+
+    local function open_session(cookie, remember_cookie)
+      session.__set_ngx_var({
+        ["cookie_" .. cookie_name] = cookie,
+        ["cookie_" .. remember_cookie_name] = remember_cookie,
+      })
+      local s = session.new()
+      assert(s:open())
+      return s
+    end
+
+    before_each(function()
+      local dict = ngx.shared.sessions
+      for _, key in ipairs(dict:get_keys(0)) do
+        if key:find("info:", 1, true) == 1 then
+          dict:delete(key)
+        end
+      end
+
+      session.init({
+        cookie_name = cookie_name,
+        remember_cookie_name = remember_cookie_name,
+        storage = "shm",
+        shm = { prefix = "info" },
+        rolling_timeout = 60,
+        remember_rolling_timeout = 600,
+      })
+    end)
+
+    it("info:save stores the session info", function()
+      local cookie = create_session(false)
+
+      local s = open_session(cookie)
+      s.info:set("info_key", "info_value")
+      local ok, err = s.info:save()
+      assert.is_true(ok)
+      assert.is_nil(err)
+
+      s = open_session(cookie)
+      assert.equals("info_value", s.info:get("info_key"))
+    end)
+
+    it("save limits the stored session data to the absolute timeout", function()
+      session.init({
+        cookie_name = cookie_name,
+        storage = "shm",
+        shm = { prefix = "info" },
+        rolling_timeout = 0,
+        absolute_timeout = 60,
+      })
+
+      local cookie = create_session(false)
+
+      ngx.sleep(2)
+
+      session.__set_ngx_header({})
+      local s = open_session(cookie)
+      assert(s:save())
+
+      local dict = ngx.shared.sessions
+      local found
+      for _, key in ipairs(dict:get_keys(0)) do
+        if key:find("info:" .. cookie_name .. ":", 1, true) == 1 then
+          found = true
+          assert.is_true(dict:ttl(key) <= 58)
+        end
+      end
+      assert.is_true(found)
+    end)
+
+    it("info:save keeps the remember session data for the remember timeout", function()
+      local cookie, remember_cookie = create_session(true)
+      assert.is_not_equal("", remember_cookie)
+
+      local s = open_session(cookie, remember_cookie)
+      s.info:set("info_key", "info_value")
+      local ok, err = s.info:save()
+      assert.is_true(ok)
+      assert.is_nil(err)
+
+      local dict = ngx.shared.sessions
+      local found
+      for _, key in ipairs(dict:get_keys(0)) do
+        if key:find("info:" .. remember_cookie_name .. ":", 1, true) == 1 then
+          found = true
+          assert.is_true(dict:ttl(key) > 60)
+        end
+      end
+      assert.is_true(found)
+    end)
+  end)
+
   describe("Fields validation", function()
     describe("init validates fields", function()
       before_each(function()
