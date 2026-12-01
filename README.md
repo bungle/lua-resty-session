@@ -180,6 +180,7 @@ http {
     * [Session Configuration](#session-configuration)
     * [Cookie Storage Configuration](#cookie-storage-configuration)
     * [Session Revocation Configuration](#session-revocation-configuration)
+    * [Session Exchange Configuration](#session-exchange-configuration)
     * [DSHM Storage Configuration](#dshm-storage-configuration)
     * [File Storage Configuration](#file-storage-configuration)
     * [Memcached Storage Configuration](#memcached-storage-configuration)
@@ -314,6 +315,7 @@ Here are the possible session configuration options:
 | `subject`                   |    `nil`     | Session subject, e.g. `"john.doe@example.com"`.                                                                                                                                                                                                                                                      |
 | `enforce_same_subject`      |   `false`    | When set to `true`, audiences need to share the same subject. The library removes non-subject matching audience data on save.                                                                                                                                                                        |
 | `stale_ttl`                 |     `10`     | When session is saved a new session is created, stale ttl specifies how long the old one can still be used, e.g. `10` (in seconds).                                                                                                                                                                  |
+| `exchange_once`             |   `false`    | When set to `true`, a session can be saved (exchanged for a new session id) only once: the first save wins, and the old session can only be read until `stale_ttl` passes. See [Session Exchange Configuration](#session-exchange-configuration).                                                    |
 | `idling_timeout`            |    `900`     | Idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. `900` (15 minutes) (in seconds), `0` disables the checks and touching.                                                                                                                            |
 | `rolling_timeout`           |    `3600`    | Rolling timeout specifies how long the session can be used until it needs to be renewed, e.g. `3600` (an hour) (in seconds), `0` disables the checks and rolling.                                                                                                                                    |
 | `absolute_timeout`          |   `86400`    | Absolute timeout limits how long the session can be renewed, until re-authentication is required, e.g. `86400` (a day) (in seconds), `0` disables the checks.                                                                                                                                        |
@@ -390,7 +392,8 @@ Revocation applies to `session:destroy` (and `session:logout` when it destroys
 the last audience). It does not revoke the previous session identifier on
 `session:save` (session rotation) or partial `session:logout` (multiple
 audiences). After rotation or partial logout, the previous cookie remains
-usable until its `stale_ttl` or timeout elapses.
+usable until its timeout elapses, unless `exchange_once` is enabled (see
+[Session Exchange Configuration](#session-exchange-configuration)).
 
 Examples:
 
@@ -430,6 +433,77 @@ require("resty.session").init({
 ```
 
 The same pattern works for `"dshm"`, `"file"`, `"memcached"`, and `"postgres"`.
+
+
+## Session Exchange Configuration
+
+Every `session:save` exchanges the session for a new one with a new session id.
+By default, the old session can still be used, and saved again, until it times
+out (server-side storage removes it after `stale_ttl`). Two requests that save
+the same session at the same time, or someone who replays an old cookie, can
+each get a new session of their own.
+
+With `exchange_once = true`, a session can be exchanged only once:
+
+- The first save of a session wins. A later save of the same session returns
+  `nil, "session is stale"` and sends no cookie (the response of the winning
+  request carries the new cookie).
+- The old session can still be read until `stale_ttl` passes, so that requests
+  that were sent with the old cookie at the same time keep working, but it
+  cannot be saved anymore. `session:refresh` and `session:touch` of such a
+  session return `true` without sending a cookie.
+- After `stale_ttl` the old session is rejected.
+- `session:destroy` (and `session:logout` when it destroys the last audience)
+  also revokes the sessions that the destroyed session was exchanged for, so a
+  save that raced with a logout cannot keep the user logged in.
+
+Each save writes one record for the old session id with an atomic add (only if
+it does not exist yet). The record stores the time from which the old session
+is revoked and the key of the session it was exchanged for:
+
+- Server-side storage sessions keep the record in the session storage, next to
+  the session data, under a key derived from the session key. It lives
+  `stale_ttl` plus a few seconds.
+- Cookie sessions keep the record in the revocation storage under the revocation
+  key of the session, so `revocation` must be configured. As a cookie cannot be
+  expired on the server, the record lives as long as the old cookie could still
+  be used: the remaining rolling and absolute timeouts, but at most
+  `idling_timeout` (the `remember_*` timeouts for the remember cookie), plus
+  `stale_ttl`. Errors of the revocation storage follow `revocation_fail_mode`:
+  with `"open"` a save goes ahead without the record.
+
+The revocation storage then holds the keys of live sessions too (the sessions
+that a session was exchanged for). With the default `hash_storage_key = false`
+these keys are base64url encoded session ids. Set `hash_storage_key = true` to
+store hashes of the session ids instead.
+
+All the built-in storages implement the atomic add. With a custom storage that
+does not (see [Custom Storage Interface](#custom-storage-interface)), enabling
+`exchange_once` raises an error.
+
+Things to be aware of:
+
+- A session is only known to be stale when it is saved (server-side storage) or
+  opened (cookie sessions), so with server-side storage a `session:touch` of an
+  exchanged session, before it tries to save, can still send the old cookie.
+- With cookie sessions, a worker may accept an old cookie up to
+  `revocation_cache_ttl` seconds after `stale_ttl` has passed.
+- The record stores absolute times, so the clocks of the servers need to be
+  roughly in sync.
+
+```lua
+require("resty.session").init({
+  storage = "redis",
+  exchange_once = true,
+})
+
+-- or with cookie sessions
+require("resty.session").init({
+  storage = "cookie",
+  revocation = "redis",
+  exchange_once = true,
+})
+```
 
 
 ## DSHM Storage Configuration
@@ -926,7 +1000,9 @@ end
 Saves the session data and issues a new session cookie with a new session id.
 When `remember` is enabled, it will also issue a new persistent cookie and
 possibly save the data in backend store. It returns `true` when session was saved.
-Otherwise, it returns `nil` and an error message.
+Otherwise, it returns `nil` and an error message. With `exchange_once` enabled,
+the error message is `"session is stale"` when another request has already
+saved (exchanged) the session.
 
 ```lua
 local session = require "resty.session".new()
@@ -945,7 +1021,9 @@ end
 Updates idling offset of the session by sending an updated session cookie.
 It only sends the client cookie and never calls any backend session store
 APIs. Normally the `session:refresh` is used to call this indirectly. In
-error case it returns `nil` and an error message, otherwise `true`.
+error case it returns `nil` and an error message, otherwise `true`. With
+`exchange_once` enabled, a session that another request has already saved
+(exchanged) is not touched, and `true` is returned.
 
 ```lua
 local session, err, exists = require "resty.session".open()
@@ -964,7 +1042,9 @@ depending on whether the rolling timeout is getting closer, which means
 by default when 3/4 of rolling timeout is spent, that is 45 minutes with default
 rolling timeout of an hour. The touch has a threshold, by default one minute,
 so it may be skipped in some cases (you can call `session:touch()` to force it).
-In error case it returns `nil` and an error message, otherwise `true`.
+In error case it returns `nil` and an error message, otherwise `true`. With
+`exchange_once` enabled, a session that another request has already saved
+(exchanged) is not refreshed, and `true` is returned.
 
 ```lua
 local session, err, exists = require "resty.session".open()
@@ -1478,6 +1558,23 @@ end
 -- @treturn true|nil ok
 -- @treturn string error message
 function metatable:set(name, key, value, ttl, current_time, old_key, stale_ttl, metadata)
+  -- NYI
+end
+
+
+---
+-- Store session data only if the key does not exist (atomically). Only
+-- needed with `exchange_once`.
+--
+-- @function instance:add
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when added, `false` when the key already exists
+-- @treturn string error message
+function metatable:add(name, key, value, ttl, current_time)
   -- NYI
 end
 
