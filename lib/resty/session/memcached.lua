@@ -20,6 +20,7 @@ local random = math.random
 local error = error
 local pairs = pairs
 local null = ngx.null
+local time = ngx.time
 local log = ngx.log
 local max = math.max
 
@@ -28,6 +29,17 @@ local WARN = ngx.WARN
 
 
 local CLEANUP_PROBABILITY = 0.1 -- 1 / 10
+-- memcached handles expiration times over 30 days as unix timestamps
+local MAX_RELATIVE_TTL = 2592000
+
+
+local function get_exptime(ttl, current_time)
+  if ttl > MAX_RELATIVE_TTL then
+    return (current_time or time()) + ttl
+  end
+
+  return ttl
+end
 local SESSIONS_BUFFER = buffer.new(128)
 
 
@@ -70,12 +82,13 @@ end
 -- TODO possible improvement: when available in the lib, use pipelines
 local function SET(self, memc, name, key, value, ttl, current_time, old_key, stale_ttl, metadata)
   local inferred_key = get_name(self, name, key)
+  local exptime = get_exptime(ttl, current_time)
 
   if not metadata and not old_key then
-    return memc:set(inferred_key, value, ttl)
+    return memc:set(inferred_key, value, exptime)
   end
 
-  local ok, err = memc:set(inferred_key, value, ttl)
+  local ok, err = memc:set(inferred_key, value, exptime)
   if not ok then
     return nil, err
   end
@@ -83,9 +96,10 @@ local function SET(self, memc, name, key, value, ttl, current_time, old_key, sta
   if old_key then
     -- memcached cannot tell the remaining ttl of the old session, so it is touched
     -- only once, so that saving the old session again does not extend it
-    local added = memc:add(get_name(self, name, old_key, "stale"), "1", stale_ttl)
+    local stale_exptime = get_exptime(stale_ttl, current_time)
+    local added = memc:add(get_name(self, name, old_key, "stale"), "1", stale_exptime)
     if added then
-      memc:touch(get_name(self, name, old_key), stale_ttl)
+      memc:touch(get_name(self, name, old_key), stale_exptime)
     end
   end
 
@@ -127,8 +141,8 @@ local function SET(self, memc, name, key, value, ttl, current_time, old_key, sta
 end
 
 
-local function ADD(self, memc, name, key, value, ttl)
-  local ok, err = memc:add(get_name(self, name, key), value, ttl)
+local function ADD(self, memc, name, key, value, ttl, current_time)
+  local ok, err = memc:add(get_name(self, name, key), value, get_exptime(ttl, current_time))
   if ok then
     return true
   end
