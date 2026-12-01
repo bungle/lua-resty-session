@@ -456,6 +456,10 @@ With `exchange_once = true`, a session can be exchanged only once:
 - `session:destroy` (and `session:logout` when it destroys the last audience)
   also revokes the sessions that the destroyed session was exchanged for, so a
   save that raced with a logout cannot keep the user logged in.
+- `session:logout` of one audience of a session that has several audiences
+  saves the session, so it can also return `nil, "session is stale"`. The
+  audience is then not logged out, but the response of the other request
+  carries the new cookie, and retrying the logout works.
 
 Each save writes one record for the old session id with an atomic add (only if
 it does not exist yet). The record stores the time from which the old session

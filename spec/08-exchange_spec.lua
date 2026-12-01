@@ -85,6 +85,44 @@ local function save_session(s)
 end
 
 
+local function open_audience(session_cookie, audience)
+  session.__set_ngx_var({
+    ["cookie_" .. cookie_name] = session_cookie,
+  })
+
+  local s = session.new({ audience = audience })
+  local ok, err = s:open()
+  if not ok then
+    return nil, err
+  end
+
+  return s
+end
+
+
+-- creates a session with audiences a1 and a2
+local function create_session_with_two_audiences()
+  local s = session.new({ audience = "a1" })
+  s:set("key", "value1")
+  local cookie, err = save_session(s)
+  assert.is_nil(err)
+  s:close()
+
+  session.__set_ngx_var({
+    ["cookie_" .. cookie_name] = cookie,
+  })
+
+  s = session.new({ audience = "a2" })
+  s:open() -- missing session audience
+  s:set("key", "value2")
+  cookie, err = save_session(s)
+  assert.is_nil(err)
+  assert.is_string(cookie)
+  s:close()
+  return cookie
+end
+
+
 local function create_session()
   local s = session.new()
   s:set("key", "value")
@@ -325,6 +363,74 @@ for _, case in ipairs(cases) do
       assert.equals("session is stale", err)
 
       s1:close()
+    end)
+
+    it("logout after another save destroys the session it was exchanged for", function()
+      local cookie = create_session()
+
+      local s1 = assert(open_session(cookie))
+      local s2 = assert(open_session(cookie))
+      local cookie1 = assert(save_session(s1))
+
+      session.__set_ngx_header({})
+      local ok, err = s2:logout()
+      assert.is_nil(err)
+      assert.is_true(ok)
+
+      assert.is_nil(open_session(cookie1))
+    end)
+
+    it("session.logout with the exchanged cookie destroys the session it was exchanged for", function()
+      local cookie = create_session()
+
+      local s1 = assert(open_session(cookie))
+      local cookie1 = assert(save_session(s1))
+
+      session.__set_ngx_var({
+        ["cookie_" .. cookie_name] = cookie,
+      })
+      session.__set_ngx_header({})
+      local ok, err, exists, logged_out = session.logout()
+      assert.is_nil(err)
+      assert.is_true(ok)
+      assert.is_true(exists)
+      assert.is_true(logged_out)
+
+      assert.is_nil(open_session(cookie1))
+    end)
+
+    it("logout of one audience after another save of the session is stale", function()
+      local cookie = create_session_with_two_audiences()
+
+      local s1 = assert(open_audience(cookie, "a1"))
+      local s2 = assert(open_audience(cookie, "a1"))
+      assert(save_session(s1))
+
+      session.__set_ngx_header({})
+      local ok, err = s2:logout()
+      assert.is_nil(ok)
+      assert.equals("session is stale", err)
+    end)
+
+    it("logout of one audience exchanges the session", function()
+      local cookie = create_session_with_two_audiences()
+
+      local s1 = assert(open_audience(cookie, "a1"))
+      local s2 = assert(open_audience(cookie, "a2"))
+
+      local headers = {}
+      session.__set_ngx_header(headers)
+      assert.is_true(s1:logout())
+      local cookie1 = extract_cookie(headers["Set-Cookie"])
+      assert.is_string(cookie1)
+
+      local cookie2, err = save_session(s2)
+      assert.is_falsy(cookie2)
+      assert.equals("session is stale", err)
+
+      -- the new session has only the other audience
+      assert.is_nil(open_audience(cookie1, "a1"))
+      assert.equals("value2", assert(open_audience(cookie1, "a2")):get("key"))
     end)
 
     it("both saves exchange the session when exchange once is disabled", function()
