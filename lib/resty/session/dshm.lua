@@ -77,9 +77,13 @@ local function SET(self, dshmc, name, key, value, ttl, current_time, old_key, st
     return nil, err
   end
 
-  local old_name = old_key and get_name(self, name, old_key)
-  if old_name then
-    dshmc:touch(old_name, stale_ttl)
+  if old_key then
+    -- dshm cannot tell the remaining ttl of the old session, so it is touched
+    -- only once, so that saving the old session again does not extend it
+    local count = dshmc:incr(get_name(self, name, old_key, "stale"), 1, 0, stale_ttl)
+    if count and tonumber(count) == 1 then
+      dshmc:touch(get_name(self, name, old_key), stale_ttl)
+    end
   end
 
   if metadata then
