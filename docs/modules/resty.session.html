@@ -128,6 +128,18 @@
 	<td class="summary">Get state of persistent sessions.</td>
 	</tr>
 	<tr>
+	<td class="name" nowrap><a href="#instance:is_existing">instance:is_existing ()</a></td>
+	<td class="summary">Check whether the request carried an existing session.</td>
+	</tr>
+	<tr>
+	<td class="name" nowrap><a href="#instance:is_stale">instance:is_stale ()</a></td>
+	<td class="summary">Check whether the session is stale.</td>
+	</tr>
+	<tr>
+	<td class="name" nowrap><a href="#instance:is_closed">instance:is_closed ()</a></td>
+	<td class="summary">Check whether the session is closed.</td>
+	</tr>
+	<tr>
 	<td class="name" nowrap><a href="#instance:open">instance:open ()</a></td>
 	<td class="summary">Open a session.</td>
 	</tr>
@@ -275,7 +287,7 @@
     <strong>instance.info:save ()</strong>
     </dt>
     <dd>
-    Save information. </p>
+    Save information.</p>
 
 <p> Only updates backend storage. Does not send a new cookie.
 
@@ -371,9 +383,9 @@
         <li><span class="parameter">value</span>
          value</p>
 
-<p> local session, err, exists = require("resty.session").open()
+<p> local session, err, exists = require(&ldquo;resty.session&rdquo;).open()
  if not exists then
-   session:set("access-token", "eyJ...")
+   session:set(&ldquo;access-token&rdquo;, &ldquo;eyJ&hellip;&rdquo;)
    session:save()
  end
         </li>
@@ -522,17 +534,17 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>instance:get_property ()</strong>
     </dt>
     <dd>
-    Get session property. </p>
+    Get session property.</p>
 
 <p> Possible property names:
  * <code>&quot;id&quot;</code>: 43 bytes session id (same as nonce, but base64 url-encoded)
  * <code>&quot;nonce&quot;</code>: 32 bytes nonce (same as session id but in raw bytes)
  * <code>&quot;audience&quot;</code>: Current session audience
  * <code>&quot;subject&quot;</code>: Current session subject
- * <code>&quot;timeout&quot;</code>: Closest timeout (in seconds) (what's left of it)
- * <code>&quot;idling-timeout</code>"<code>: Session idling timeout (in seconds) (what&apos;s left of it)
- * </code>"rolling-timeout<code>&quot;</code>: Session rolling timeout (in seconds) (what's left of it)
- * <code>&quot;absolute-timeout</code>"`: Session absolute timeout (in seconds) (what's left of it)
+ * <code>&quot;timeout&quot;</code>: Closest timeout (in seconds) (what&rsquo;s left of it)
+ * <code>&quot;idling-timeout</code>&ldquo;<code>: Session idling timeout (in seconds) (what&apos;s left of it)
+ * </code>"rolling-timeout<code>&quot;</code>: Session rolling timeout (in seconds) (what&rsquo;s left of it)
+ * <code>&quot;absolute-timeout</code>&rdquo;`: Session absolute timeout (in seconds) (what&rsquo;s left of it)
 
 
 
@@ -559,9 +571,9 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>instance:set_remember (value)</strong>
     </dt>
     <dd>
-    Set persistent sessions on/off. </p>
+    Set persistent sessions on/off.</p>
 
-<p> In many login forms user is given an option for "remember me".
+<p> In many login forms user is given an option for &ldquo;remember me&rdquo;.
  You can call this function based on what user selected.
 
 
@@ -599,11 +611,87 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
 
 </dd>
     <dt>
+    <a name = "instance:is_existing"></a>
+    <strong>instance:is_existing ()</strong>
+    </dt>
+    <dd>
+    Check whether the request carried an existing session.</p>
+
+<p> Returns <code>true</code> when <a href="../modules/resty.session.html#instance:open">session:open</a> succeeded (the same as the <code>exists</code>
+ value of <a href="../modules/resty.session.html#module.open">session.open</a> and <a href="../modules/resty.session.html#module.start">session.start</a>), and keeps returning it after
+ the session is saved, logged out, or destroyed.
+
+
+
+    <h3>Returns:</h3>
+    <ol>
+
+           <span class="types"><span class="type">boolean</span></span>
+        <code>true</code> when the session existed before the request, otherwise <code>false</code>
+    </ol>
+
+
+
+
+</dd>
+    <dt>
+    <a name = "instance:is_stale"></a>
+    <strong>instance:is_stale ()</strong>
+    </dt>
+    <dd>
+    Check whether the session is stale.</p>
+
+<p> A stale session was exchanged by another request (with <code>exchange_once</code>).
+ It can still be read, touched, refreshed, logged out, and destroyed, but
+ not saved: <a href="../modules/resty.session.html#instance:save">session:save</a> returns <code>nil, &quot;session is stale&quot;</code>, and
+ <a href="../modules/resty.session.html#instance:touch">session:touch</a> and <a href="../modules/resty.session.html#instance:refresh">session:refresh</a> do nothing.</p>
+
+<p> With server-side storage, a session is only known to be stale after it is
+ saved, touched, or refreshed, so <code>false</code> does not mean that no other
+ request has exchanged it.
+
+
+
+    <h3>Returns:</h3>
+    <ol>
+
+           <span class="types"><span class="type">boolean</span></span>
+        <code>true</code> when the session is known to be stale, otherwise <code>false</code>
+    </ol>
+
+
+
+
+</dd>
+    <dt>
+    <a name = "instance:is_closed"></a>
+    <strong>instance:is_closed ()</strong>
+    </dt>
+    <dd>
+    Check whether the session is closed.</p>
+
+<p> A session is closed after it is destroyed, logged out (from its last
+ audience), or closed, and can no longer be used.
+
+
+
+    <h3>Returns:</h3>
+    <ol>
+
+           <span class="types"><span class="type">boolean</span></span>
+        <code>true</code> when the session is closed, otherwise <code>false</code>
+    </ol>
+
+
+
+
+</dd>
+    <dt>
     <a name = "instance:open"></a>
     <strong>instance:open ()</strong>
     </dt>
     <dd>
-    Open a session. </p>
+    Open a session.</p>
 
 <p> This can be used to open a session.
 
@@ -628,7 +716,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>instance:save ()</strong>
     </dt>
     <dd>
-    Save the session. </p>
+    Save the session.</p>
 
 <p> Saves the session data and issues a new session cookie with a new session id.
  When <code>remember</code> is enabled, it will also issue a new persistent cookie and
@@ -655,7 +743,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>instance:touch ()</strong>
     </dt>
     <dd>
-    Touch the session. </p>
+    Touch the session.</p>
 
 <p> Updates idling offset of the session by sending an updated session cookie.
  It only sends the client cookie and never calls any backend session store
@@ -682,11 +770,11 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>instance:refresh ()</strong>
     </dt>
     <dd>
-    Refresh the session. </p>
+    Refresh the session.</p>
 
 <p> Either saves the session (creating a new session id) or touches the session
  depending on whether the rolling timeout is getting closer, which means
- by default when 3/4 of rolling timeout is spent - 45 minutes with default
+ by default when &frac34; of rolling timeout is spent - 45 minutes with default
  rolling timeout of an hour. The touch has a threshold, by default one minute,
  so it may be skipped in some cases (you can call <code>session:touch()</code> to force it).
 
@@ -711,7 +799,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>instance:logout ()</strong>
     </dt>
     <dd>
-    Logout the session. </p>
+    Logout the session.</p>
 
 <p> Logout either destroys the session or just clears the data for the current audience,
  and saves it (logging out from the current audience).
@@ -737,7 +825,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>instance:destroy ()</strong>
     </dt>
     <dd>
-    Destroy the session. </p>
+    Destroy the session.</p>
 
 <p> Destroy the session and clear the cookies.
 
@@ -762,7 +850,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>instance:close ()</strong>
     </dt>
     <dd>
-    Close the session. </p>
+    Close the session.</p>
 
 <p> Just closes the session instance so that it cannot be used anymore.
 
@@ -778,11 +866,11 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>instance:clear_request_cookie ()</strong>
     </dt>
     <dd>
-    Clear the request session cookie. </p>
+    Clear the request session cookie.</p>
 
 <p> Modifies the request headers by removing the session related
  cookies. This is useful when you use the session library on
- a proxy server and don't want the session cookies to be forwarded
+ a proxy server and don&rsquo;t want the session cookies to be forwarded
  to the upstream service.
 
 
@@ -813,8 +901,6 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <ul>
         <li><span class="parameter">...</span>
             <span class="types"><a class="type" href="https://www.lua.org/manual/5.1/manual.html#5.4">string</a></span>
-
-
 
          (<em>optional</em>)
         </li>
@@ -847,8 +933,6 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
         <li><span class="parameter">...</span>
             <span class="types"><a class="type" href="https://www.lua.org/manual/5.1/manual.html#5.4">string</a></span>
 
-
-
          (<em>optional</em>)
         </li>
     </ul>
@@ -879,8 +963,6 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <ul>
         <li><span class="parameter">...</span>
             <span class="types"><a class="type" href="https://www.lua.org/manual/5.1/manual.html#5.4">string</a></span>
-
-
 
          (<em>optional</em>)
         </li>
@@ -977,6 +1059,15 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
         <li><span class="parameter">stale_ttl</span>
          When session is saved a new session is created, stale ttl specifies how long the old one can still be used, e.g. <code>10</code> (defaults to <code>10</code>) (in seconds)
         </li>
+        <li><span class="parameter">storage_cache_ttl</span>
+         Worker-local cache TTL for the session data of server-side storage sessions, <code>0</code> disables it. Other workers and servers may serve a destroyed session, or old session info, until it passes (defaults to <code>0</code>) (in seconds)
+        </li>
+        <li><span class="parameter">storage_cache_size</span>
+         Worker-local cache size for the session data of server-side storage sessions, set by the first configuration that enables the cache (defaults to <code>1024</code>)
+        </li>
+        <li><span class="parameter">exchange_once</span>
+         When set to <code>true</code>, a session can be exchanged for a new one (saved) only once: the first save wins, and the old session can only be read until <code>stale_ttl</code> passes. Cookie sessions need <code>revocation</code>, and custom storages need to implement <code>add</code>, otherwise an error is raised (defaults to <code>false</code>)
+        </li>
         <li><span class="parameter">idling_timeout</span>
          Idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. <code>900</code> (defaults to <code>900</code>, or 15 minutes) (in seconds)
         </li>
@@ -1020,7 +1111,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
          Storage is responsible of storing session data, use <code>nil</code> or <code>&quot;cookie&quot;</code> (data is stored in cookie), <code>&quot;dshm&quot;</code>, <code>&quot;file&quot;</code>, <code>&quot;memcached&quot;</code>, <code>&quot;mysql&quot;</code>, <code>&quot;postgres&quot;</code>, <code>&quot;redis&quot;</code>, or <code>&quot;shm&quot;</code>, or give a name of custom module (<code>&quot;custom-storage&quot;</code>), or a <a href="https://www.lua.org/manual/5.1/manual.html#5.5">table</a> that implements session storage interface (defaults to <code>nil</code>)
         </li>
         <li><span class="parameter">revocation</span>
-         Storage used for cookie session revocation records, use <code>nil</code> or <code>false</code> to disable, <code>&quot;dshm&quot;</code>, <code>&quot;file&quot;</code>, <code>&quot;memcached&quot;</code>, <code>&quot;mysql&quot;</code>, <code>&quot;postgres&quot;</code>, <code>&quot;redis&quot;</code>, or <code>&quot;shm&quot;</code>, a custom storage module name, or a storage <a href="https://www.lua.org/manual/5.1/manual.html#5.5">table</a> with <a href="../modules/resty.session.html#instance:set">set</a>/<a href="../modules/resty.session.html#instance.info:get">get</a> methods (defaults to <code>nil</code>)
+         Storage used for cookie session revocation records, use <code>nil</code> or <code>false</code> to disable, <code>&quot;dshm&quot;</code>, <code>&quot;file&quot;</code>, <code>&quot;memcached&quot;</code>, <code>&quot;mysql&quot;</code>, <code>&quot;postgres&quot;</code>, <code>&quot;redis&quot;</code>, or <code>&quot;shm&quot;</code>, a custom storage module name, or a storage <a href="https://www.lua.org/manual/5.1/manual.html#5.5">table</a> with set and get methods (defaults to <code>nil</code>)
         </li>
         <li><span class="parameter">revocation_fail_mode</span>
          Behavior when the revocation store is unreachable, use <code>&quot;open&quot;</code> (treat as not revoked) or <code>&quot;closed&quot;</code> (reject the session) (defaults to <code>&quot;open&quot;</code>)
@@ -1071,7 +1162,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>module.init ([configuration])</strong>
     </dt>
     <dd>
-    Initialize the session library. </p>
+    Initialize the session library.</p>
 
 <p> This function can be called on <a href="../modules/resty.session.html#module.init">init</a> or <code>init_worker</code> phases on OpenResty
  to set global default configuration to all session instances created by this
@@ -1112,7 +1203,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>module.new ([configuration])</strong>
     </dt>
     <dd>
-    Create a new session. </p>
+    Create a new session.</p>
 
 <p> This creates a new session instance.
 
@@ -1154,7 +1245,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>module.open ([configuration])</strong>
     </dt>
     <dd>
-    Open a session. </p>
+    Open a session.</p>
 
 <p> This can be used to open a session, and it will either return an existing
  session or a new session.
@@ -1199,7 +1290,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>module.start ([configuration])</strong>
     </dt>
     <dd>
-    Start a session and refresh it as needed. </p>
+    Start a session and refresh it as needed.</p>
 
 <p> This can be used to start a session, and it will either return an existing
  session or a new session. In case there is an existing session, the
@@ -1248,7 +1339,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>module.logout ([configuration])</strong>
     </dt>
     <dd>
-    Logout a session. </p>
+    Logout a session.</p>
 
 <p> It logouts from a specific audience.</p>
 
@@ -1258,7 +1349,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
  audiences.</p>
 
 <p> When there is only a single audience, then this can be considered
- equal to <a href="../modules/resty.session.html#instance:destroy">session.destroy</a>.</p>
+ equal to <a href="../modules/resty.session.html#module.destroy">session.destroy</a>.</p>
 
 <p> When the last audience is logged out, the cookie will be destroyed
  as well and invalidated on a client.
@@ -1306,7 +1397,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>module.destroy ([configuration])</strong>
     </dt>
     <dd>
-    Destroy a session. </p>
+    Destroy a session.</p>
 
 <p> It destroys the whole session and clears the cookies.
 
@@ -1355,7 +1446,7 @@ session.<span class="function-name">set_subject</span>(<span class="string">"joh
 </div> <!-- id="main" -->
 <div id="about">
 <i>generated by <a href="http://github.com/lunarmodules/LDoc">LDoc 1.5.0</a></i>
-<i style="float:right;">Last updated 2026-11-09 14:57:07 </i>
+<i style="float:right;">Last updated 2026-12-02 11:03:41 </i>
 </div> <!-- id="about" -->
 </div> <!-- id="container" -->
 </body>

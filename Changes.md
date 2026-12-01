@@ -2,11 +2,13 @@
 
 All notable changes to `lua-resty-session` will be documented in this file.
 
-## [Unreleased]
+## [4.4.0] - 2026-12-01
 ### Added
 - feat(session): `exchange_once` option to save (exchange) a session only once, for
   server-side storage sessions and for cookie sessions with a revocation storage
 - feat(storage): atomic `add` in all the built-in storages
+- feat(storage): `replace` in all the built-in storages (atomic except with file and dshm),
+  used by `session.info:save` so that it does not bring back a destroyed session
 - feat(session): `session:is_existing`, `session:is_stale`, and `session:is_closed`
 - feat(session): `storage_cache_ttl` (and `storage_cache_size`) option for a worker-local cache
   of the session data of server-side storage sessions (disabled by default)
@@ -29,6 +31,9 @@ All notable changes to `lua-resty-session` will be documented in this file.
 - fix(memcached): sessions and revocation marks with a ttl over 30 days expired immediately
 - fix(session): `session:refresh` renewed the session only after more than 75% of the rolling
   timeout was spent (rounded up), and never with rolling timeouts of 3 seconds or less
+- fix(session): a cookie session that was revoked elsewhere, but was not revoked in the
+  revocation cache, could be saved, which exchanged it for a new session that was not
+  revoked (since 4.3.0)
 - fix(session): a revocation storage error cached in `"open"` fail mode was used in `"closed"`
   fail mode, and the revocation cache was not created with only `revocation_error_cache_ttl`
 
