@@ -21,6 +21,8 @@ All notable changes to `lua-resty-session` will be documented in this file.
   (or kept expired ones), and session metadata was not found
 - fix(postgres): the `pool` option was not used
 - fix(memcached): sessions and revocation marks with a ttl over 30 days expired immediately
+- fix(session): `session:refresh` renewed the session only after more than 75% of the rolling
+  timeout was spent (rounded up), and never with rolling timeouts of 3 seconds or less
 - fix(session): a revocation storage error cached in `"open"` fail mode was used in `"closed"`
   fail mode, and the revocation cache was not created with only `revocation_error_cache_ttl`
 

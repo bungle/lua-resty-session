@@ -145,7 +145,8 @@ function metatable:set(name, key, value, ttl, current_time, old_key, stale_ttl, 
     return nil, err
   end
 
-  if old_name and (not old_ttl or old_ttl > stale_ttl) then
+  -- old_ttl is nil when the old session does not exist anymore
+  if old_name and old_ttl and old_ttl > stale_ttl then
     local ok, err = dict:expire(old_name, stale_ttl)
     if not ok then
       log(WARN, "[session] ", errmsg(err, "failed to touch old session"))

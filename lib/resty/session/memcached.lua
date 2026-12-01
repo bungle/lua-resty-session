@@ -31,6 +31,7 @@ local WARN = ngx.WARN
 local CLEANUP_PROBABILITY = 0.1 -- 1 / 10
 -- memcached handles expiration times over 30 days as unix timestamps
 local MAX_RELATIVE_TTL = 2592000
+local SESSIONS_BUFFER = buffer.new(128)
 
 
 local function get_exptime(ttl, current_time)
@@ -40,7 +41,6 @@ local function get_exptime(ttl, current_time)
 
   return ttl
 end
-local SESSIONS_BUFFER = buffer.new(128)
 
 
 local function cleanup(memc, meta_key, current_time)
