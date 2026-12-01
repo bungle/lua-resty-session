@@ -17,6 +17,9 @@ All notable changes to `lua-resty-session` will be documented in this file.
 - fix(session): stored sessions were not limited to the absolute timeout (since 4.1.0)
 - fix(mysql): connections were closed instead of reused after multi-statement queries
 - fix(memcached, dshm): saving a stale session again extended the stale session
+- fix(postgres): with a database time zone other than UTC, the clean up deleted valid sessions
+  (or kept expired ones), and session metadata was not found
+- fix(postgres): the `pool` option was not used
 - fix(session): a revocation storage error cached in `"open"` fail mode was used in `"closed"`
   fail mode, and the revocation cache was not created with only `revocation_error_cache_ttl`
 
