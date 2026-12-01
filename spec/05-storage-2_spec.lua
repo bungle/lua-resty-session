@@ -207,6 +207,22 @@ for _, st in ipairs({
         assert.is_nil(v)
       end)
 
+
+      it("SET and ADD: ttl over 30 days works", function()
+        local ttl = 31 * 24 * 60 * 60
+
+        local ok = storage:set(name, key, value, ttl, current_time)
+        assert.is_not_nil(ok)
+        assert.equals(value, storage:get(name, key, current_time))
+
+        if storage.add then
+          ok = storage:add(name, key1, value, ttl, current_time)
+          assert.is_true(ok)
+          assert.equals(value, storage:get(name, key1, current_time))
+          storage:delete(name, key1, current_time)
+        end
+      end)
+
       it("SET: ttl works as expected", function()
         local ok = storage:set(name, key, value, short_ttl, current_time)
         assert.is_not_nil(ok)
