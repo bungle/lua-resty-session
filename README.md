@@ -181,6 +181,7 @@ http {
     * [Cookie Storage Configuration](#cookie-storage-configuration)
     * [Session Revocation Configuration](#session-revocation-configuration)
     * [Session Exchange Configuration](#session-exchange-configuration)
+    * [Running on Several Servers](#running-on-several-servers)
     * [DSHM Storage Configuration](#dshm-storage-configuration)
     * [File Storage Configuration](#file-storage-configuration)
     * [Memcached Storage Configuration](#memcached-storage-configuration)
@@ -487,13 +488,26 @@ does not (see [Custom Storage Interface](#custom-storage-interface)), enabling
 
 Things to be aware of:
 
+- A request that is sent with the old cookie, but arrives after `stale_ttl` has
+  passed (e.g. a slow upload, or a retry), is rejected. Applications that send
+  many requests at the same time (e.g. single-page applications) may want a
+  longer `stale_ttl`, such as `30` to `60` seconds. The old session can only be
+  read during that time.
 - A session is only known to be stale when it is saved (server-side storage) or
-  opened (cookie sessions), so with server-side storage a `session:touch` of an
-  exchanged session, before it tries to save, can still send the old cookie.
-- With cookie sessions, a worker may accept an old cookie up to
-  `revocation_cache_ttl` seconds after `stale_ttl` has passed.
+  opened (cookie sessions). A `session:touch` of a session that was opened
+  before another request exchanged it can still send the old cookie, and if
+  that response arrives last, the browser goes back to the old cookie, which
+  stops working after `stale_ttl`.
+- With cookie sessions, a worker may see an exchange (or a revocation) made by
+  another worker or server up to `revocation_cache_ttl` seconds late. The save
+  itself always checks the storage.
 - The record stores absolute times, so the clocks of the servers need to be
   roughly in sync.
+- `exchange_once` does not protect against a stolen cookie. If someone saves a
+  stolen cookie first, the cookie of the user becomes stale. A logout with it
+  revokes the sessions that it was exchanged for only until `stale_ttl` passes,
+  as after that the old session cannot be opened anymore. The sessions of the
+  stolen cookie then stay valid until they time out.
 
 ```lua
 require("resty.session").init({
@@ -508,6 +522,33 @@ require("resty.session").init({
   exchange_once = true,
 })
 ```
+
+
+## Running on Several Servers
+
+With several servers (or a web farm), the storage of the sessions, of the
+revocation records, and of the exchange records (`exchange_once`) needs to be
+shared by all the servers:
+
+- Use a shared storage, such as Redis, Memcached, MySQL, Postgres, or DSHM. The
+  `shm` storage and the `file` storage (on a local disk) are local to a server,
+  so they only work when every client always reaches the same server. With them,
+  revocations and exchanges are not seen by the other servers, and two servers
+  can each exchange the same session.
+- For revocation and `exchange_once`, use a storage that does not drop records
+  before they expire. A missing revocation or exchange record of a cookie
+  session means that the cookie is valid. Memcached drops records when it runs
+  out of memory, and so does Redis with an `allkeys-*` eviction policy. Prefer
+  Redis with the `noeviction` policy (or a `volatile-*` policy with enough
+  memory), or MySQL or Postgres.
+- With Redis replication (e.g. Redis Sentinel), a write that was confirmed by the
+  primary can be lost when the primary fails before the write was replicated.
+- With MySQL or Postgres, connect to the primary. With replicas (or a proxy that
+  sends reads to replicas), a record that was just written may not be read yet.
+- Keep the clocks of the servers in sync (e.g. with NTP), as the timeouts and
+  the exchange records use absolute times.
+- The worker-local revocation cache delays the changes made by the other workers
+  and servers by at most `revocation_cache_ttl` seconds (`0` disables it).
 
 
 ## DSHM Storage Configuration
