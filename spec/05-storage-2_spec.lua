@@ -264,6 +264,23 @@ for _, st in ipairs({
         assert.equals("other_value", v)
       end)
 
+      it("ADD: adds a key again after it was deleted", function()
+        if not storage.add then
+          return
+        end
+
+        local ok = storage:add(name, key, value, long_ttl, current_time)
+        assert.is_true(ok)
+
+        storage:delete(name, key, current_time)
+
+        ok = storage:add(name, key, "other_value", long_ttl, current_time)
+        assert.is_true(ok)
+
+        local v = storage:get(name, key, current_time)
+        assert.equals("other_value", v)
+      end)
+
       it("ADD: ttl works as expected", function()
         if not storage.add then
           return

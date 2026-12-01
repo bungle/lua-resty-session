@@ -123,6 +123,20 @@ local function SET(self, memc, name, key, value, ttl, current_time, old_key, sta
 end
 
 
+local function ADD(self, memc, name, key, value, ttl)
+  local ok, err = memc:add(get_name(self, name, key), value, ttl)
+  if ok then
+    return true
+  end
+
+  if err == "NOT_STORED" then
+    return false
+  end
+
+  return nil, err
+end
+
+
 local function GET(self, memc, name, key)
   local res, _, err = memc:get(get_name(self, name, key))
   if err then
@@ -242,6 +256,22 @@ end
 -- @treturn string error message
 function metatable:set(...)
   return exec(self, SET, ...)
+end
+
+
+---
+-- Store session data only if the key does not exist.
+--
+-- @function instance:add
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when added, `false` when the key already exists
+-- @treturn string error message
+function metatable:add(...)
+  return exec(self, ADD, ...)
 end
 
 
