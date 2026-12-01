@@ -82,6 +82,22 @@ end
 
 
 ---
+-- Store session data only if the key does not exist.
+--
+-- @function instance:add
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when added, `false` when the key already exists
+-- @treturn string error message
+function metatable:add(...)
+  return run_thread(self, "add", ...)
+end
+
+
+---
 -- Retrieve session data.
 --
 -- @function instance:get

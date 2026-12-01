@@ -252,6 +252,32 @@ for _, st in ipairs({
         assert.equals("other_value", v)
       end)
 
+      it("ADD: only one of concurrent adds of the same key succeeds", function()
+        if not storage.add then
+          return
+        end
+
+        local threads = {}
+        for i = 1, 10 do
+          threads[i] = ngx.thread.spawn(function()
+            return storage:add(name, key, value .. i, long_ttl, current_time)
+          end)
+        end
+
+        local added = 0
+        for i = 1, 10 do
+          local ok, res, err = ngx.thread.wait(threads[i])
+          assert.is_true(ok)
+          assert.is_nil(err)
+          assert.is_boolean(res)
+          if res then
+            added = added + 1
+          end
+        end
+
+        assert.equals(1, added)
+      end)
+
       it("ADD: ttl works as expected", function()
         if not storage.add then
           return
