@@ -98,6 +98,12 @@ local function exec(self, query)
 
   ok, err = my:query(query)
 
+  -- read all the results of a multi-statement query, so that the connection
+  -- can be put back to the pool, and return the result of the last statement
+  while err == "again" do
+    ok, err = my:read_result()
+  end
+
   if not my:set_keepalive(self.keepalive_timeout) then
     my:close()
   end
