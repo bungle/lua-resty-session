@@ -149,6 +149,8 @@ local DEFAULT_REVOCATION
 local DEFAULT_REVOCATION_FAIL_MODE
 local DEFAULT_REVOCATION_CACHE_TTL
 local DEFAULT_REVOCATION_ERROR_CACHE_TTL
+local DEFAULT_STORAGE_CACHE_TTL
+local DEFAULT_STORAGE_CACHE_SIZE
 local DEFAULT_EXCHANGE_ONCE
 
 
@@ -390,6 +392,38 @@ local REVOCATION_MARK = "1"
 local REVOCATION_CACHE
 
 
+-- Worker-local cache of the session data read from (or written to) the storage
+local STORAGE_CACHE
+
+
+local function get_storage_cache_key(cookie_name, key)
+  return cookie_name .. ":" .. key
+end
+
+
+local function storage_cache_get(self, cookie_name, key)
+  if STORAGE_CACHE and self.storage_cache_ttl > 0 then
+    return STORAGE_CACHE:get(get_storage_cache_key(cookie_name, key))
+  end
+end
+
+
+local function storage_cache_set(self, cookie_name, key, data)
+  if STORAGE_CACHE and self.storage_cache_ttl > 0 then
+    STORAGE_CACHE:set(get_storage_cache_key(cookie_name, key), data, self.storage_cache_ttl)
+  end
+end
+
+
+-- deleted also when the cache is not enabled for this session, as it may be for
+-- another configuration
+local function storage_cache_delete(cookie_name, key)
+  if STORAGE_CACHE then
+    STORAGE_CACHE:delete(get_storage_cache_key(cookie_name, key))
+  end
+end
+
+
 local function get_revocation_cache_key(cookie_name, key)
   return cookie_name .. ":" .. key
 end
@@ -607,6 +641,8 @@ local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl
       if not ok then
         return nil, errmsg(err, "unable to destroy exchanged session")
       end
+
+      storage_cache_delete(cookie_name, successor)
 
     else
       cache_revoked(self, cookie_name, key)
@@ -1172,9 +1208,14 @@ local function open(self, remember, meta_only)
         return nil, err
       end
 
-      local data, err = storage:get(cookie_name, key, current_time)
+      local data = storage_cache_get(self, cookie_name, key)
       if not data then
-        return nil, errmsg(err, "unable to load session")
+        data, err = storage:get(cookie_name, key, current_time)
+        if not data then
+          return nil, errmsg(err, "unable to load session")
+        end
+
+        storage_cache_set(self, cookie_name, key, data)
       end
 
       data, err = decode_json(data)
@@ -1620,6 +1661,11 @@ local function save(self, state, remember)
       return nil, errmsg(err, "unable to store session data")
     end
 
+    storage_cache_set(self, cookie_name, key, data)
+    if old_key then
+      storage_cache_delete(cookie_name, old_key)
+    end
+
   else
     local revocation = get_exchange_storage(self)
     local old_sid = meta.sid
@@ -1738,6 +1784,8 @@ local function save_info(self, data, remember)
     return nil, errmsg(err, "unable to store session info")
   end
 
+  storage_cache_set(self, cookie_name, key, data)
+
   return true
 end
 
@@ -1810,6 +1858,8 @@ local function destroy(self, remember)
       if not ok then
         return nil, errmsg(err, "unable to destroy session")
       end
+
+      storage_cache_delete(cookie_name, key)
     end
   end
 
@@ -2906,6 +2956,8 @@ local session = {
 -- @field subject Session subject, e.g. `"john.doe@example.com"` (defaults to `nil`)
 -- @field enforce_same_subject When set to `true`, audiences need to share the same subject. The library removes non-subject matching audience data on save.
 -- @field stale_ttl When session is saved a new session is created, stale ttl specifies how long the old one can still be used, e.g. `10` (defaults to `10`) (in seconds)
+-- @field storage_cache_ttl Worker-local cache TTL for the session data of server-side storage sessions, `0` disables it. Other workers and servers may serve a destroyed session, or old session info, until it passes (defaults to `0`) (in seconds)
+-- @field storage_cache_size Worker-local cache size for the session data of server-side storage sessions, set by the first configuration that enables the cache (defaults to `1024`)
 -- @field exchange_once When set to `true`, a session can be exchanged for a new one (saved) only once: the first save wins, and the old session can only be read until `stale_ttl` passes. Cookie sessions need `revocation`, and custom storages need to implement `add`, otherwise an error is raised (defaults to `false`)
 -- @field idling_timeout Idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. `900` (defaults to `900`, or 15 minutes) (in seconds)
 -- @field rolling_timeout Rolling timeout specifies how long the session can be used until it needs to be renewed, e.g. `3600` (defaults to `3600`, or an hour) (in seconds)
@@ -3067,6 +3119,12 @@ local function opt(configuration, name, default)
 
     elseif name == "exchange_once" then
       assert(type(value) == "boolean", "invalid exchange once")
+
+    elseif name == "storage_cache_ttl" then
+      assert(type(value) == "number" and value >= 0, "invalid storage cache ttl")
+
+    elseif name == "storage_cache_size" then
+      assert(type(value) == "number" and value >= 1 and value % 1 == 0, "invalid storage cache size")
     end
   end
 
@@ -3118,6 +3176,8 @@ function session.init(configuration)
   DEFAULT_REVOCATION_CACHE_TTL       = opt(configuration, "revocation_cache_ttl", 5)
   DEFAULT_REVOCATION_ERROR_CACHE_TTL = opt(configuration, "revocation_error_cache_ttl", 5)
   DEFAULT_EXCHANGE_ONCE              = opt(configuration, "exchange_once", false)
+  DEFAULT_STORAGE_CACHE_TTL          = opt(configuration, "storage_cache_ttl", 0)
+  DEFAULT_STORAGE_CACHE_SIZE         = opt(configuration, "storage_cache_size", 1024)
 end
 
 
@@ -3180,9 +3240,19 @@ function session.new(configuration)
   local revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl",       DEFAULT_REVOCATION_CACHE_TTL)
   local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULT_REVOCATION_ERROR_CACHE_TTL)
   local exchange_once              = opt(configuration, "exchange_once",              DEFAULT_EXCHANGE_ONCE)
+  local storage_cache_ttl          = opt(configuration, "storage_cache_ttl",          DEFAULT_STORAGE_CACHE_TTL)
+  local storage_cache_size         = opt(configuration, "storage_cache_size",         DEFAULT_STORAGE_CACHE_SIZE)
 
   if storage then
     revocation = nil
+
+    if storage_cache_ttl > 0 and STORAGE_CACHE == nil then
+      STORAGE_CACHE = assert(require("resty.lrucache").new(storage_cache_size))
+    end
+
+  else
+    -- cookie sessions have no session data in a storage
+    storage_cache_ttl = 0
   end
 
   if exchange_once then
@@ -3274,6 +3344,7 @@ function session.new(configuration)
     revocation_cache_ttl       = revocation_cache_ttl,
     revocation_error_cache_ttl = revocation_error_cache_ttl,
     exchange_once              = exchange_once,
+    storage_cache_ttl          = storage_cache_ttl,
     ikm                        = ikm,
     ikm_fallbacks              = ikm_fallbacks,
     request_headers            = request_headers,

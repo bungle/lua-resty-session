@@ -1,0 +1,201 @@
+local utils = require "resty.session.utils"
+
+
+local after_each = after_each
+local describe = describe
+local ipairs = ipairs
+local assert = assert
+local sleep = ngx.sleep
+local type = type
+local it = it
+
+
+local cookie_name = "cache_cookie"
+
+
+local function extract_cookie(cookies)
+  if type(cookies) ~= "table" then
+    cookies = { cookies }
+  end
+
+  for _, v in ipairs(cookies) do
+    local m = ngx.re.match(v, cookie_name .. "=([\\w-]+);")
+    if m then
+      return m[1]
+    end
+  end
+end
+
+
+-- a shm storage that counts the reads that reach it
+local function counting_storage()
+  local shm = utils.load_storage("shm", { shm = { prefix = "storage-cache" } })
+  local storage = { gets = 0 }
+
+  function storage.get(_, ...)
+    storage.gets = storage.gets + 1
+    return shm:get(...)
+  end
+
+  function storage.set(_, ...)
+    return shm:set(...)
+  end
+
+  function storage.add(_, ...)
+    return shm:add(...)
+  end
+
+  function storage.delete(_, ...)
+    return shm:delete(...)
+  end
+
+  return storage
+end
+
+
+describe("Storage cache", function()
+  local session
+  local storage
+
+  -- a fresh module, so that the worker-local cache starts empty
+  local function load_session(overrides)
+    package.loaded["resty.session"] = nil
+    session = require "resty.session"
+    storage = counting_storage()
+    local configuration = {
+      cookie_name = cookie_name,
+      secret = "storage-cache", -- the same keys after the module is loaded again
+      storage = storage,
+      storage_cache_ttl = 10,
+    }
+    for k, v in pairs(overrides or {}) do
+      configuration[k] = v
+    end
+    session.init(configuration)
+  end
+
+  after_each(function()
+    package.loaded["resty.session"] = nil
+  end)
+
+  local function save(s)
+    local headers = {}
+    session.__set_ngx_header(headers)
+    local ok, err = s:save()
+    return ok and extract_cookie(headers["Set-Cookie"]), err
+  end
+
+  local function open(cookie)
+    session.__set_ngx_var({ ["cookie_" .. cookie_name] = cookie })
+    session.__set_ngx_header({})
+    local s = session.new()
+    local ok, err = s:open()
+    if not ok then
+      return nil, err
+    end
+    return s
+  end
+
+  local function create()
+    local s = session.new()
+    s:set("key", "value")
+    return assert(save(s))
+  end
+
+  it("is disabled by default", function()
+    load_session({ storage_cache_ttl = 0 })
+    local cookie = create()
+
+    assert(open(cookie))
+    assert(open(cookie))
+    assert.equals(2, storage.gets)
+  end)
+
+  it("reads a session from the storage only once", function()
+    -- created without the cache, so that the save does not cache the session
+    load_session({ storage_cache_ttl = 0 })
+    local cookie = create()
+    load_session()
+
+    assert.equals("value", assert(open(cookie)):get("key"))
+    assert.equals("value", assert(open(cookie)):get("key"))
+    assert.equals(1, storage.gets)
+  end)
+
+  it("caches a saved session", function()
+    load_session()
+    local cookie = create()
+
+    assert.equals("value", assert(open(cookie)):get("key"))
+    assert.equals(0, storage.gets)
+  end)
+
+  it("removes the old session of a save from the cache", function()
+    load_session()
+    local cookie = create()
+
+    local s = assert(open(cookie))
+    local cookie2 = assert(save(s))
+    assert.is_not_equal(cookie, cookie2)
+
+    assert(open(cookie2))
+    assert.equals(0, storage.gets)
+
+    assert(open(cookie)) -- still in the storage until stale ttl passes
+    assert.equals(1, storage.gets)
+  end)
+
+  it("removes a destroyed session from the cache", function()
+    load_session()
+    local cookie = create()
+
+    local s = assert(open(cookie))
+    assert.is_true(s:destroy())
+
+    local s2, err = open(cookie)
+    assert.is_nil(s2)
+    assert.is_string(err)
+  end)
+
+  it("updates the cache when the session info is saved", function()
+    load_session()
+    local cookie = create()
+
+    local s = assert(open(cookie))
+    s.info:set("info_key", "info_value")
+    assert.is_true(s.info:save())
+
+    assert.equals("info_value", assert(open(cookie)).info:get("info_key"))
+    assert.equals(0, storage.gets)
+  end)
+
+  it("serves a session that another worker destroyed until the cache ttl passes", function()
+    load_session({ storage_cache_ttl = 1 })
+    local cookie = create()
+    assert(open(cookie))
+
+    -- another worker destroys the session: only the storage changes
+    local header = utils.decode_base64url(cookie:sub(1, 110))
+    local key = utils.encode_base64url(header:sub(4, 35))
+    assert(storage:delete(cookie_name, key))
+
+    assert(open(cookie))
+
+    sleep(2)
+
+    assert.is_nil(open(cookie))
+  end)
+
+  it("does not change exchange once", function()
+    load_session({ exchange_once = true })
+    local cookie = create()
+
+    local s1 = assert(open(cookie))
+    local s2 = assert(open(cookie))
+    assert(save(s1))
+
+    local cookie2, err = save(s2)
+    assert.is_falsy(cookie2)
+    assert.equals("session is stale", err)
+  end)
+end)
