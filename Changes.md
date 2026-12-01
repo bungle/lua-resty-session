@@ -7,6 +7,9 @@ All notable changes to `lua-resty-session` will be documented in this file.
 - feat(session): `exchange_once` option to save (exchange) a session only once, for
   server-side storage sessions and for cookie sessions with a revocation storage
 - feat(storage): atomic `add` in all the built-in storages
+- perf(utils): derive keys (HKDF-Expand) with a reused HMAC instance instead of the KDF of
+  resty.openssl, which makes opening and saving a session about 5 times faster (the derived
+  keys stay the same)
 
 ### Fixed
 - fix(session): with several audiences, session metadata stored the subjects as they are,
