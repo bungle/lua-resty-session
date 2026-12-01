@@ -805,7 +805,7 @@ local function get_store_metadata(self)
     local subject = data[i][3]
     if audience and subject then
       audience = encode_base64url(audience)
-      self.hash_subject(subject)
+      subject = self.hash_subject(subject)
       if not audiences then
         audiences = table_new(count, 0)
         subjects = table_new(count, 0)

@@ -451,6 +451,41 @@ describe("Session", function()
     end)
   end)
 
+  describe("session metadata", function()
+    local cookie_name = "meta_cookie"
+    local subject     = "o'brien@example.com"
+
+    it("is stored with encoded subjects for every audience", function()
+      session.init({
+        cookie_name = cookie_name,
+        storage = "shm",
+        shm = { prefix = "meta" },
+        store_metadata = true,
+      })
+
+      local headers = {}
+      session.__set_ngx_header(headers)
+      local s = session.new({ audience = "a1", subject = subject })
+      assert(s:save())
+      s:close()
+
+      session.__set_ngx_var({
+        ["cookie_" .. cookie_name] = extract_cookie(cookie_name, headers["Set-Cookie"]),
+      })
+      session.__set_ngx_header({})
+      s = session.new({ audience = "a2", subject = subject })
+      s:open() -- missing session audience
+      assert(s:save())
+
+      local encode_base64url = require("resty.session.utils").encode_base64url
+      for _, audience in ipairs({ "a1", "a2" }) do
+        local sessions = s.storage:read_metadata(cookie_name, encode_base64url(audience),
+                                                 encode_base64url(subject), ngx.time())
+        assert.is_not_nil(next(sessions or {}))
+      end
+    end)
+  end)
+
   describe("Fields validation", function()
     describe("init validates fields", function()
       before_each(function()
