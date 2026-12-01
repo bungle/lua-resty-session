@@ -2,6 +2,18 @@
 
 All notable changes to `lua-resty-session` will be documented in this file.
 
+## [Unreleased]
+### Added
+- feat(session): `exchange_once` option to save (exchange) a session only once, for
+  server-side storage sessions and for cookie sessions with a revocation storage
+- feat(storage): atomic `add` in all the built-in storages
+
+### Fixed
+- fix(session): `session.info:save` returned `nil` on success and did not save the info
+  of the remember session (since 4.0.0)
+- fix(session): stored sessions were not limited to the absolute timeout (since 4.1.0)
+- fix(mysql): connections were closed instead of reused after multi-statement queries
+
 ## [4.3.0] - 2026-11-09
 ### Added
 - perf(*): cache revocation lookups in a worker-local LRU (thanks @Hockenba)
