@@ -157,6 +157,27 @@ for _, st in ipairs({
         assert.is_nil(v)
       end)
 
+      it("SET: with old_key does not extend the stale ttl of the old key", function()
+        local stale_ttl = 3
+
+        local ok = storage:set(name, old_key, value, long_ttl, current_time)
+        assert.is_not_nil(ok)
+
+        ok = storage:set(name, key, value, long_ttl, current_time, old_key, stale_ttl, nil)
+        assert.is_not_nil(ok)
+
+        sleep(2)
+
+        -- saving the old session again (would extend it to 5 seconds)
+        ok = storage:set(name, key1, value, long_ttl, time(), old_key, stale_ttl, nil)
+        assert.is_not_nil(ok)
+
+        sleep(2)
+
+        local v = storage:get(name, old_key, time())
+        assert.is_nil(v)
+      end)
+
       it("SET: ttl works as expected", function()
         local ok = storage:set(name, key, value, short_ttl, current_time)
         assert.is_not_nil(ok)

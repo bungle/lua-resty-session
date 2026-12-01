@@ -13,6 +13,7 @@ All notable changes to `lua-resty-session` will be documented in this file.
   of the remember session (since 4.0.0)
 - fix(session): stored sessions were not limited to the absolute timeout (since 4.1.0)
 - fix(mysql): connections were closed instead of reused after multi-statement queries
+- fix(memcached, dshm): saving a stale session again extended the stale session
 
 ## [4.3.0] - 2026-11-09
 ### Added
