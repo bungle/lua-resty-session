@@ -96,13 +96,19 @@ local function create_session()
 end
 
 
-local function configure(st, overrides)
+local function configure(st, mode, overrides)
   local conf = {
     cookie_name = cookie_name,
-    storage = st,
     exchange_once = true,
-    stale_ttl = 1,
+    -- at least a second to read an exchanged session (stale ttl is counted from the current second)
+    stale_ttl = 2,
   }
+  if mode == "storage" then
+    conf.storage = st
+  else
+    conf.storage = "cookie"
+    conf.revocation = st
+  end
   conf[st] = storage_configs[st]
   for k, v in pairs(overrides or {}) do
     conf[k] = v
@@ -111,16 +117,52 @@ local function configure(st, overrides)
 end
 
 
-for _, st in ipairs({
-  "file",
-  "shm",
-  "redis",
-  "memcached",
-}) do
-  describe("[#" .. st .. "] exchange once", function()
+-- storage sessions keep the exchange records in the session storage,
+-- and cookie sessions in the revocation storage
+local cases = {}
+for _, mode in ipairs({ "storage", "cookie" }) do
+  for _, st in ipairs({ "file", "shm", "redis", "memcached" }) do
+    cases[#cases + 1] = { mode = mode, storage = st }
+  end
+end
+
+
+for _, case in ipairs(cases) do
+  local mode = case.mode
+  local st = case.storage
+
+  describe("[#" .. st .. "] exchange once with " .. mode .. " sessions", function()
     before_each(function()
-      configure(st)
+      configure(st, mode)
     end)
+
+    if mode == "cookie" then
+      it("an exchanged session opens stale until stale ttl passes", function()
+        local cookie = create_session()
+
+        local s1 = assert(open_session(cookie))
+        assert(save_session(s1))
+
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s2 = assert(open_session(cookie))
+        assert.equals("value", s2:get("key"))
+        assert.is_true(s2:refresh())
+        assert.is_true(s2:touch())
+        assert.is_nil(headers["Set-Cookie"])
+
+        local cookie2, err = save_session(s2)
+        assert.is_falsy(cookie2)
+        assert.equals("session is stale", err)
+
+        sleep(3)
+
+        local s3
+        s3, err = open_session(cookie)
+        assert.is_nil(s3)
+        assert.equals("session revoked", err)
+      end)
+    end
 
     it("only the first save of a session exchanges it", function()
       local cookie = create_session()
@@ -255,7 +297,7 @@ for _, st in ipairs({
     end)
 
     it("only the first restore from a remember cookie exchanges it", function()
-      configure(st, { remember = true, remember_cookie_name = remember_cookie_name })
+      configure(st, mode, { remember = true, remember_cookie_name = remember_cookie_name })
 
       local s = session.new()
       s:set("key", "value")
@@ -286,7 +328,7 @@ for _, st in ipairs({
     end)
 
     it("both saves exchange the session when exchange once is disabled", function()
-      configure(st, { exchange_once = false })
+      configure(st, mode, { exchange_once = false })
 
       local cookie = create_session()
 
@@ -323,5 +365,87 @@ describe("exchange once with a storage without add", function()
     assert.has_error(function()
       session.new()
     end, "session storage does not implement add")
+  end)
+end)
+
+
+describe("exchange once with cookie sessions", function()
+  local utils = require "resty.session.utils"
+
+  local function configure_cookie(fail_mode)
+    session.init({
+      cookie_name = cookie_name,
+      storage = "cookie",
+      revocation = "shm",
+      revocation_fail_mode = fail_mode,
+      revocation_cache_ttl = 0,
+      revocation_error_cache_ttl = 0,
+      shm = storage_configs.shm,
+      exchange_once = true,
+    })
+  end
+
+  -- writes a value to the revocation record of the session cookie
+  local function set_revocation_record(cookie, value)
+    local header = utils.decode_base64url(cookie:sub(1, 110))
+    local key = utils.encode_base64url(header:sub(4, 35)) -- the session id
+    local store = utils.load_storage("shm", { shm = storage_configs.shm })
+    assert(store:set(cookie_name, key, value, 60, ngx.time()))
+  end
+
+  it("an invalid revocation record follows revocation fail mode", function()
+    configure_cookie("open")
+    local cookie = create_session()
+    set_revocation_record(cookie, "invalid")
+
+    local s = assert(open_session(cookie))
+    assert.equals("value", s:get("key"))
+
+    configure_cookie("closed")
+    local s2, err = open_session(cookie)
+    assert.is_nil(s2)
+    assert.equals("unable to check session revocation (invalid revocation record)", err)
+  end)
+
+  it("destroy replaces an invalid revocation record", function()
+    configure_cookie("open")
+    local cookie = create_session()
+    set_revocation_record(cookie, "invalid")
+
+    local s = assert(open_session(cookie))
+    session.__set_ngx_header({})
+    assert.is_true(s:destroy())
+
+    local s2, err = open_session(cookie)
+    assert.is_nil(s2)
+    assert.equals("session revoked", err)
+  end)
+
+  it("requires a revocation storage", function()
+    session.init({
+      cookie_name = cookie_name,
+      storage = "cookie",
+      exchange_once = true,
+    })
+
+    assert.has_error(function()
+      session.new()
+    end, "exchange_once requires a session storage or a session revocation storage")
+  end)
+
+  it("requires a revocation storage that implements add", function()
+    session.init({
+      cookie_name = cookie_name,
+      storage = "cookie",
+      revocation = {
+        set = function() return true end,
+        get = function() end,
+      },
+      exchange_once = true,
+    })
+
+    assert.has_error(function()
+      session.new()
+    end, "session revocation storage does not implement add")
   end)
 end)

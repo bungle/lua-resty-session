@@ -383,6 +383,10 @@ local function get_store_ttl(self, remember, current_time, creation_time, rollin
 end
 
 
+-- Revocation records store the time from which a session is revoked, optionally
+-- followed by ":" and the key of the session it was exchanged for. A session is
+-- revoked now with "1" (revoked since the start of time), which is also the mark
+-- that earlier versions write and read.
 local REVOCATION_MARK = "1"
 local REVOCATION_CACHE
 
@@ -395,13 +399,13 @@ end
 local function revocation_cache_get(cookie_name, key)
   local cache_key = get_revocation_cache_key(cookie_name, key)
   local value = REVOCATION_CACHE:get(cache_key)
-  if value == true or value == false then
+  if value == true or value == false or type(value) == "number" then
     return value
   end
 
   if value then
     return nil, value
-  end  
+  end
 end
 
 
@@ -418,6 +422,178 @@ local function handle_revocation_error(self, err, msg)
   end
 
   return nil, errmsg(err, msg)
+end
+
+
+local EXCHANGE_KEY_PREFIX = "x:"
+-- Exchange records of storage sessions live stale_ttl plus this margin, so that a record
+-- outlives the data of the session it was exchanged from (which is expired to stale_ttl
+-- a moment after the record is added), and so that a revoked record still blocks a save
+-- of a request that opened the session before it was destroyed.
+local EXCHANGE_TTL_MARGIN = 10
+-- A safety stop for following a chain of exchanges on destroy (the chain always ends,
+-- as every exchange creates a new session and the records expire), set well above the
+-- chains that sessions saved on every request produce.
+local EXCHANGE_MAX_HOPS = 100
+local STALE_ERROR = "session is stale"
+
+
+-- the store of the exchange records: the session storage, or for cookie
+-- sessions the revocation storage
+local function get_exchange_storage(self)
+  if self.exchange_once then
+    return self.storage or self.revocation
+  end
+end
+
+
+-- the key of the exchange record: storage sessions keep the records apart from
+-- the session data, cookie sessions use the key of the revocation record
+local function get_exchange_record_key(self, key)
+  if self.storage then
+    return sha256_storage_key(EXCHANGE_KEY_PREFIX .. key)
+  end
+
+  return key
+end
+
+
+local function get_storage_exchange_ttl(self)
+  return self.stale_ttl + EXCHANGE_TTL_MARGIN
+end
+
+
+-- the exchange record of a cookie session lives as long as the cookie it was
+-- exchanged from could still be used, as a missing record means a valid cookie
+local function get_cookie_exchange_ttl(self, remember, meta, current_time)
+  local ttl = get_store_ttl(self, remember, current_time, meta.creation_time, meta.rolling_offset)
+  if not remember then
+    -- a stale session is not touched anymore, so it cannot be idle longer than this
+    local idling_timeout = self.idling_timeout
+    if idling_timeout > 0 and idling_timeout < ttl then
+      ttl = idling_timeout
+    end
+  end
+
+  return ttl + self.stale_ttl
+end
+
+
+---
+-- Parses a revocation record.
+--
+-- @treturn number|nil the time from which the session is revoked
+-- @treturn string|nil the key of the session that the session was exchanged for
+local function parse_revocation(value)
+  local pos = find(value, ":", 1, true)
+  if not pos then
+    return tonumber(value)
+  end
+
+  return tonumber(sub(value, 1, pos - 1)), sub(value, pos + 1)
+end
+
+
+---
+-- Claims the exchange of the old session for the new one.
+--
+-- Only the first caller claims it, which makes the old session read-only.
+--
+-- @treturn true|false|nil `true` when claimed, `false` when already exchanged or revoked
+-- @treturn string error message
+local function claim_exchange(self, store, cookie_name, record_key, new_key, current_time, ttl)
+  local value = fmt("%d:%s", current_time + self.stale_ttl, new_key)
+  return store:add(cookie_name, record_key, value, ttl, current_time)
+end
+
+
+local function cache_revoked(self, cookie_name, key)
+  local cache_ttl = self.revocation_cache_ttl
+  if cache_ttl > 0 then
+    revocation_cache_set(cookie_name, key, true, cache_ttl)
+  end
+end
+
+
+---
+-- Revokes the exchanges of the session.
+--
+-- Marks the session as revoked so that it cannot be exchanged anymore,
+-- and revokes (cookie sessions) or destroys (storage sessions) the sessions
+-- that it was exchanged for.
+--
+-- @treturn true|nil ok
+-- @treturn string error message
+local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl, metadata)
+  local storage = self.storage
+  for _ = 1, EXCHANGE_MAX_HOPS do
+    local record_key, err = get_exchange_record_key(self, key)
+    if not record_key then
+      return nil, err
+    end
+
+    local added, err = store:add(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
+    if added == nil then
+      return nil, err
+    end
+
+    if added then
+      if not storage then
+        cache_revoked(self, cookie_name, key)
+      end
+
+      return true
+    end
+
+    local value, err = store:get(cookie_name, record_key, current_time)
+    if not value then
+      if err then
+        log(WARN, "[session] ", errmsg(err, "unable to read session exchange"))
+      end
+
+      return true
+    end
+
+    local revoked_at, successor = parse_revocation(value)
+    if revoked_at and not successor then
+      -- already revoked
+      if not storage then
+        cache_revoked(self, cookie_name, key)
+      end
+
+      return true
+    end
+
+    -- revoke the exchanged session now (or replace an invalid record)
+    local ok, err = store:set(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
+    if not ok then
+      return nil, err
+    end
+
+    if not successor then
+      if not storage then
+        cache_revoked(self, cookie_name, key)
+      end
+
+      return true
+    end
+
+    if storage then
+      ok, err = store:delete(cookie_name, successor, current_time, metadata)
+      if not ok then
+        return nil, errmsg(err, "unable to destroy exchanged session")
+      end
+
+    else
+      cache_revoked(self, cookie_name, key)
+    end
+
+    key = successor
+  end
+
+  log(WARN, "[session] session exchange chain exceeded ", EXCHANGE_MAX_HOPS, " hops")
+
+  return true
 end
 
 
@@ -443,14 +619,31 @@ local function is_session_revoked(self, sid, cookie_name)
     if err then
       return nil, err
     end
-    
+
     if value == true or value == false then
       return value
+    end
+
+    -- the time from which an exchanged session is revoked
+    if value then
+      if time() < value then
+        return false, nil, true
+      end
+
+      return true
     end
   end
 
   local current_time = time()
   local data, err = revocation:get(cookie_name, key, current_time)
+  local revoked_at
+  if data and not err then
+    revoked_at = parse_revocation(data)
+    if not revoked_at then
+      err = "invalid revocation record"
+    end
+  end
+
   if err then
     local ok, revocation_err = handle_revocation_error(self, err, "unable to check session revocation")
     if not ok then
@@ -468,7 +661,16 @@ local function is_session_revoked(self, sid, cookie_name)
     return false, nil
   end
 
-  local revoked = data == REVOCATION_MARK
+  if revoked_at and current_time < revoked_at then
+    -- exchanged session that can still be read
+    if cache_ttl > 0 then
+      revocation_cache_set(cookie_name, key, revoked_at, cache_ttl)
+    end
+
+    return false, nil, true
+  end
+
+  local revoked = revoked_at ~= nil
   if cache_ttl > 0 then
     revocation_cache_set(cookie_name, key, revoked, cache_ttl)
   end
@@ -498,6 +700,19 @@ local function mark_session_revoked(self, remember, meta)
     return nil, herr
   end
 
+  if self.exchange_once then
+    -- the record covers the whole rolling window of the login, so that it also
+    -- covers the sessions that this session was exchanged for
+    local current_time = time()
+    local ttl = get_store_ttl(self, remember, current_time, meta.creation_time) + self.stale_ttl
+    local ok, err = revoke_exchanges(self, revocation, cookie_name, key, current_time, ttl)
+    if not ok then
+      return handle_revocation_error(self, err, "unable to mark session revoked")
+    end
+
+    return true
+  end
+
   local revoked, revocation_err = is_session_revoked(self, sid, cookie_name)
   if revocation_err then
     return nil, revocation_err
@@ -519,7 +734,7 @@ local function mark_session_revoked(self, remember, meta)
       else
         value = errmsg(err, "unable to check session revocation")
       end
-      
+
       revocation_cache_set(cookie_name, key, value, error_cache_ttl)
     end
 
@@ -530,135 +745,6 @@ local function mark_session_revoked(self, remember, meta)
   if cache_ttl > 0 then
     revocation_cache_set(cookie_name, key, true, cache_ttl)
   end
-
-  return true
-end
-
-
-local EXCHANGE_KEY_PREFIX = "x:"
-local EXCHANGE_REVOKED = "1"
-local EXCHANGE_STALE = "-"
-local STALE_BYTE = byte(EXCHANGE_STALE)
--- Exchange records live stale_ttl plus this margin, so that a record outlives the data
--- of the session it was exchanged from (which is expired to stale_ttl a moment after
--- the record is added), and so that a revoked record still blocks a save of a request
--- that opened the session before it was destroyed.
-local EXCHANGE_TTL_MARGIN = 10
--- A safety stop for following a chain of exchanges on destroy (the chain always ends,
--- as every exchange creates a new session and the records expire), set well above the
--- chains that sessions saved on every request produce.
-local EXCHANGE_MAX_HOPS = 100
-local STALE_ERROR = "session is stale"
-
-
-local function get_exchange_storage(self)
-  if self.exchange_once then
-    return self.storage
-  end
-end
-
-
-local function get_exchange_key(key)
-  return sha256_storage_key(EXCHANGE_KEY_PREFIX .. key)
-end
-
-
-local function get_exchange_ttl(self)
-  return self.stale_ttl + EXCHANGE_TTL_MARGIN
-end
-
-
-local function get_exchange_successor(value)
-  if byte(value, 1) ~= STALE_BYTE then
-    return
-  end
-
-  local pos = find(value, ":", 2, true)
-  if not pos then
-    return
-  end
-
-  return sub(value, pos + 1)
-end
-
-
----
--- Claims the exchange of the old session for the new one.
---
--- Only the first caller claims it, which makes the old session read-only.
---
--- @treturn true|false|nil `true` when claimed, `false` when already exchanged or revoked
--- @treturn string error message
--- @treturn string exchange key
-local function claim_exchange(self, storage, cookie_name, old_key, new_key, current_time)
-  local exchange_key, err = get_exchange_key(old_key)
-  if not exchange_key then
-    return nil, err
-  end
-
-  local value = fmt("%s%d:%s", EXCHANGE_STALE, current_time + self.stale_ttl, new_key)
-  local ok, err = storage:add(cookie_name, exchange_key, value, get_exchange_ttl(self), current_time)
-  if ok == nil then
-    return nil, errmsg(err, "unable to claim session exchange")
-  end
-
-  return ok, nil, exchange_key
-end
-
-
----
--- Revokes the exchanges of the session.
---
--- Marks the session as revoked so that it cannot be exchanged anymore,
--- and destroys the sessions that it was exchanged for.
---
--- @treturn true|nil ok
--- @treturn string error message
-local function revoke_exchanges(self, storage, cookie_name, key, current_time, metadata)
-  local ttl = get_exchange_ttl(self)
-  for _ = 1, EXCHANGE_MAX_HOPS do
-    local exchange_key, err = get_exchange_key(key)
-    if not exchange_key then
-      return nil, err
-    end
-
-    local added, err = storage:add(cookie_name, exchange_key, EXCHANGE_REVOKED, ttl, current_time)
-    if added == nil then
-      return nil, errmsg(err, "unable to revoke session exchange")
-    end
-
-    if added then
-      return true
-    end
-
-    local value, err = storage:get(cookie_name, exchange_key, current_time)
-    if not value then
-      if err then
-        log(WARN, "[session] ", errmsg(err, "unable to read session exchange"))
-      end
-
-      return true
-    end
-
-    local successor = get_exchange_successor(value)
-    if not successor then
-      return true
-    end
-
-    local ok, err = storage:set(cookie_name, exchange_key, EXCHANGE_REVOKED, ttl, current_time)
-    if not ok then
-      return nil, errmsg(err, "unable to revoke session exchange")
-    end
-
-    ok, err = storage:delete(cookie_name, successor, current_time, metadata)
-    if not ok then
-      return nil, errmsg(err, "unable to destroy exchanged session")
-    end
-
-    key = successor
-  end
-
-  log(WARN, "[session] session exchange chain exceeded ", EXCHANGE_MAX_HOPS, " hops")
 
   return true
 end
@@ -1007,7 +1093,7 @@ local function open(self, remember, meta_only)
     end
   end
 
-  local revoked, err = is_session_revoked(self, sid, cookie_name)
+  local revoked, err, stale = is_session_revoked(self, sid, cookie_name)
   if err then
     return nil, err
   end
@@ -1171,7 +1257,7 @@ local function open(self, remember, meta_only)
     return nil, "missing session audience", true
   end
 
-  self.state = STATE_OPEN
+  self.state = stale and STATE_STALE or STATE_OPEN
   self.data = data
   self.data_index = audience_index
 
@@ -1444,10 +1530,15 @@ local function save(self, state, remember)
 
     local exchange_key
     if old_key and get_exchange_storage(self) then
-      local claimed, err
-      claimed, err, exchange_key = claim_exchange(self, storage, cookie_name, old_key, key, current_time)
-      if claimed == nil then
+      exchange_key, err = get_exchange_record_key(self, old_key)
+      if not exchange_key then
         return nil, err
+      end
+
+      local claimed, err = claim_exchange(self, storage, cookie_name, exchange_key, key, current_time,
+                                          get_storage_exchange_ttl(self))
+      if claimed == nil then
+        return nil, errmsg(err, "unable to claim session exchange")
       end
 
       if not claimed then
@@ -1468,6 +1559,38 @@ local function save(self, state, remember)
     end
 
   else
+    local revocation = get_exchange_storage(self)
+    local old_sid = meta.sid
+    if revocation and old_sid then
+      local old_key, err = self.hash_storage_key(old_sid)
+      if not old_key then
+        return nil, err
+      end
+
+      local new_key
+      new_key, err = self.hash_storage_key(sid)
+      if not new_key then
+        return nil, err
+      end
+
+      local claimed
+      claimed, err = claim_exchange(self, revocation, cookie_name, old_key, new_key, current_time,
+                                    get_cookie_exchange_ttl(self, remember, meta, current_time))
+      if claimed == nil then
+        local ok
+        ok, err = handle_revocation_error(self, err, "unable to claim session exchange")
+        if not ok then
+          return nil, err
+        end
+
+      elseif not claimed then
+        return nil, STALE_ERROR, true
+
+      elseif self.revocation_cache_ttl > 0 then
+        revocation_cache_set(cookie_name, old_key, current_time + self.stale_ttl, self.revocation_cache_ttl)
+      end
+    end
+
     local old_data_size = meta.data_size
     if old_data_size then
       local old_cookie_chunks = calculate_cookie_chunks(cookie_name_size, old_data_size)
@@ -1614,9 +1737,10 @@ local function destroy(self, remember)
 
       local store_metadata = get_store_metadata(self)
       if get_exchange_storage(self) then
-        local ok, err = revoke_exchanges(self, storage, cookie_name, key, time(), store_metadata)
+        local ok, err = revoke_exchanges(self, storage, cookie_name, key, time(),
+                                         get_storage_exchange_ttl(self), store_metadata)
         if not ok then
-          return nil, err
+          return nil, errmsg(err, "unable to revoke session exchange")
         end
       end
 
@@ -2697,7 +2821,7 @@ local session = {
 -- @field subject Session subject, e.g. `"john.doe@example.com"` (defaults to `nil`)
 -- @field enforce_same_subject When set to `true`, audiences need to share the same subject. The library removes non-subject matching audience data on save.
 -- @field stale_ttl When session is saved a new session is created, stale ttl specifies how long the old one can still be used, e.g. `10` (defaults to `10`) (in seconds)
--- @field exchange_once When set to `true`, a session can be exchanged for a new one (saved) only once: the first save wins, and the old session can only be read until `stale_ttl` passes. Custom storages need to implement `add`, otherwise an error is raised (defaults to `false`)
+-- @field exchange_once When set to `true`, a session can be exchanged for a new one (saved) only once: the first save wins, and the old session can only be read until `stale_ttl` passes. Cookie sessions need `revocation`, and custom storages need to implement `add`, otherwise an error is raised (defaults to `false`)
 -- @field idling_timeout Idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. `900` (defaults to `900`, or 15 minutes) (in seconds)
 -- @field rolling_timeout Rolling timeout specifies how long the session can be used until it needs to be renewed, e.g. `3600` (defaults to `3600`, or an hour) (in seconds)
 -- @field absolute_timeout Absolute timeout limits how long the session can be renewed, until re-authentication is required, e.g. `86400` (defaults to `86400`, or a day) (in seconds)
@@ -2976,8 +3100,13 @@ function session.new(configuration)
     revocation = nil
   end
 
-  if exchange_once and storage then
-    assert(type(storage.add) == "function", "session storage does not implement add")
+  if exchange_once then
+    if storage then
+      assert(type(storage.add) == "function", "session storage does not implement add")
+    else
+      assert(revocation, "exchange_once requires a session storage or a session revocation storage")
+      assert(type(revocation.add) == "function", "session revocation storage does not implement add")
+    end
   end
 
   if cookie_prefix == "__Host-" then
