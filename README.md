@@ -182,6 +182,7 @@ http {
     * [Session Revocation Configuration](#session-revocation-configuration)
     * [Session Exchange Configuration](#session-exchange-configuration)
     * [Running on Several Servers](#running-on-several-servers)
+    * [Session Storage Cache](#session-storage-cache)
     * [DSHM Storage Configuration](#dshm-storage-configuration)
     * [File Storage Configuration](#file-storage-configuration)
     * [Memcached Storage Configuration](#memcached-storage-configuration)
@@ -331,6 +332,8 @@ Here are the possible session configuration options:
 | `request_headers`           |    `nil`     | Set of headers to send to upstream, use `id`, `audience`, `subject`, `timeout`, `idling-timeout`, `rolling-timeout`, `absolute-timeout`. E.g. `{ "id", "timeout" }` will set `Session-Id` and `Session-Timeout` request headers when `set_headers` is called.                                        |
 | `response_headers`          |    `nil`     | Set of headers to send to downstream, use `id`, `audience`, `subject`, `timeout`, `idling-timeout`, `rolling-timeout`, `absolute-timeout`. E.g. `{ "id", "timeout" }` will set `Session-Id` and `Session-Timeout` response headers when `set_headers` is called.                                     |
 | `storage`                   |    `nil`     | Storage is responsible of storing session data, use `nil` or `"cookie"` (data is stored in cookie), `"dshm"`, `"file"`, `"memcached"`, `"mysql"`, `"postgres"`, `"redis"`, or `"shm"`, or give a name of custom module (`"custom-storage"`), or a `table` that implements session storage interface. |
+| `storage_cache_ttl`         |     `0`      | Worker-local cache TTL for the session data of server-side storage sessions (in seconds), `0` disables it. See [Session Storage Cache](#session-storage-cache).                                                                                                                                      |
+| `storage_cache_size`        |    `1024`    | Worker-local cache size for the session data of server-side storage sessions (set by the first configuration that enables the cache).                                                                                                                                                                |
 | `revocation`                |    `nil`     | Storage used for cookie session revocation records. Use `nil` or `false` to disable, a storage name such as `"shm"`, `"redis"`, `"mysql"`, or `"postgres"`, a custom storage module name, or a storage `table` with `set`/`get` methods.                                                                |
 | `revocation_fail_mode`          |   `"open"`   | Behavior when the revocation store is unreachable, use `"open"` (treat as not revoked) or `"closed"` (reject the session).                                                                                                                                                                           |
 | `revocation_cache_ttl`          |     `5`      | Worker-local cache TTL for successful revocation lookups (`true`/`false`) (in seconds). Set to `0` to disable. This is the maximum stale window before a worker observes a revocation written elsewhere.                                                                                             |
@@ -547,7 +550,39 @@ shared by all the servers:
 - Keep the clocks of the servers in sync (e.g. with NTP), as the timeouts and
   the exchange records use absolute times.
 - The worker-local revocation cache delays the changes made by the other workers
-  and servers by at most `revocation_cache_ttl` seconds (`0` disables it).
+  and servers by at most `revocation_cache_ttl` seconds (`0` disables it), and so
+  does the session storage cache by at most `storage_cache_ttl` seconds.
+
+
+## Session Storage Cache
+
+With server-side storage, every request reads the session data from the
+storage, which is usually a network round trip. With `storage_cache_ttl`, each
+worker keeps the session data it has read or written in a cache (an LRU of
+`storage_cache_size` entries) for that many seconds, so most requests do not
+need the storage anymore. The cookie is still authenticated, and its timeouts
+are still checked, on every request.
+
+The data of a session does not change, as a save creates a new session with a
+new session id. The cache of the worker that saves, destroys, or saves the info
+of a session is updated right away, but the other workers and servers may use
+their cached data until `storage_cache_ttl` passes:
+
+- a session destroyed elsewhere can still be used there
+- `session.info` saved elsewhere is seen there later
+- a session exchanged elsewhere can be read there for longer than `stale_ttl`
+  (a save of it still fails with `exchange_once`, as it always checks the
+  storage)
+
+Use a `storage_cache_ttl` that is short compared to how quickly a logout needs
+to take effect everywhere, e.g. `5` seconds. The cache is disabled by default.
+
+```lua
+require("resty.session").init({
+  storage = "redis",
+  storage_cache_ttl = 5,
+})
+```
 
 
 ## DSHM Storage Configuration
