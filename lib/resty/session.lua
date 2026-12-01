@@ -621,6 +621,44 @@ local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl
 end
 
 
+---
+-- Checks from the storage (and not from the cache) whether the session was exchanged
+-- (or revoked), before a touch sends the session cookie again.
+--
+-- @treturn true|false|nil `true` when the session was exchanged or revoked
+-- @treturn string error message
+local function is_session_exchanged(self)
+  local store = get_exchange_storage(self)
+  local sid = self.meta.sid
+  if not store or not sid then
+    return false
+  end
+
+  local key, err = self.hash_storage_key(sid)
+  if not key then
+    return nil, err
+  end
+
+  local record_key
+  record_key, err = get_exchange_record_key(self, key)
+  if not record_key then
+    return nil, err
+  end
+
+  local value
+  value, err = store:get(self.cookie_name, record_key, time())
+  if not value then
+    if err then
+      return nil, err
+    end
+
+    return false
+  end
+
+  return parse_revocation(value) ~= nil
+end
+
+
 local function is_session_revoked(self, sid, cookie_name)
   if self.storage or not sid then
     return false, nil
@@ -2503,6 +2541,29 @@ function metatable:touch()
   -- the session was exchanged by another request, and that response carries the new cookie
   if self.state == STATE_STALE then
     return true
+  end
+
+  if self.exchange_once then
+    -- another request may have exchanged the session after it was opened, and
+    -- touching it would send the old cookie again
+    local exchanged, err = is_session_exchanged(self)
+    if exchanged then
+      self.state = STATE_STALE
+      return true
+    end
+
+    if err then
+      if self.storage then
+        log(WARN, "[session] ", errmsg(err, "unable to check session exchange"))
+
+      else
+        local ok
+        ok, err = handle_revocation_error(self, err, "unable to check session exchange")
+        if not ok then
+          return nil, err
+        end
+      end
+    end
   end
 
   local meta = self.meta

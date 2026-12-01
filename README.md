@@ -493,11 +493,10 @@ Things to be aware of:
   many requests at the same time (e.g. single-page applications) may want a
   longer `stale_ttl`, such as `30` to `60` seconds. The old session can only be
   read during that time.
-- A session is only known to be stale when it is saved (server-side storage) or
-  opened (cookie sessions). A `session:touch` of a session that was opened
-  before another request exchanged it can still send the old cookie, and if
-  that response arrives last, the browser goes back to the old cookie, which
-  stops working after `stale_ttl`.
+- `session:touch` (and so `session:refresh`) checks the storage before it sends
+  the session cookie again, so that it does not send the old cookie of a session
+  that another request has exchanged. This costs one storage lookup per touch,
+  and touches are limited by `touch_threshold`.
 - With cookie sessions, a worker may see an exchange (or a revocation) made by
   another worker or server up to `revocation_cache_ttl` seconds late. The save
   itself always checks the storage.
