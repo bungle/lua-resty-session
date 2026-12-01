@@ -23,6 +23,7 @@ local error = error
 local floor = math.ceil
 local time = ngx.time
 local byte = string.byte
+local find = string.find
 local type = type
 local sub = string.sub
 local fmt = string.format
@@ -149,6 +150,7 @@ local DEFAULT_REVOCATION
 local DEFAULT_REVOCATION_FAIL_MODE
 local DEFAULT_REVOCATION_CACHE_TTL
 local DEFAULT_REVOCATION_ERROR_CACHE_TTL
+local DEFAULT_EXCHANGE_ONCE
 
 
 local DUMMY_META = {}
@@ -158,6 +160,13 @@ local DUMMY_REMEMBER_META = false
 local STATE_NEW    = "new"
 local STATE_OPEN   = "open"
 local STATE_CLOSED = "closed"
+local STATE_STALE  = "stale" -- exchanged by another request, can only be read
+
+
+local function is_open(self)
+  local state = self.state
+  return state == STATE_OPEN or state == STATE_STALE
+end
 
 
 local AT_BYTE        = byte("@")
@@ -521,6 +530,135 @@ local function mark_session_revoked(self, remember, meta)
   if cache_ttl > 0 then
     revocation_cache_set(cookie_name, key, true, cache_ttl)
   end
+
+  return true
+end
+
+
+local EXCHANGE_KEY_PREFIX = "x:"
+local EXCHANGE_REVOKED = "1"
+local EXCHANGE_STALE = "-"
+local STALE_BYTE = byte(EXCHANGE_STALE)
+-- Exchange records live stale_ttl plus this margin, so that a record outlives the data
+-- of the session it was exchanged from (which is expired to stale_ttl a moment after
+-- the record is added), and so that a revoked record still blocks a save of a request
+-- that opened the session before it was destroyed.
+local EXCHANGE_TTL_MARGIN = 10
+-- A safety stop for following a chain of exchanges on destroy (the chain always ends,
+-- as every exchange creates a new session and the records expire), set well above the
+-- chains that sessions saved on every request produce.
+local EXCHANGE_MAX_HOPS = 100
+local STALE_ERROR = "session is stale"
+
+
+local function get_exchange_storage(self)
+  if self.exchange_once then
+    return self.storage
+  end
+end
+
+
+local function get_exchange_key(key)
+  return sha256_storage_key(EXCHANGE_KEY_PREFIX .. key)
+end
+
+
+local function get_exchange_ttl(self)
+  return self.stale_ttl + EXCHANGE_TTL_MARGIN
+end
+
+
+local function get_exchange_successor(value)
+  if byte(value, 1) ~= STALE_BYTE then
+    return
+  end
+
+  local pos = find(value, ":", 2, true)
+  if not pos then
+    return
+  end
+
+  return sub(value, pos + 1)
+end
+
+
+---
+-- Claims the exchange of the old session for the new one.
+--
+-- Only the first caller claims it, which makes the old session read-only.
+--
+-- @treturn true|false|nil `true` when claimed, `false` when already exchanged or revoked
+-- @treturn string error message
+-- @treturn string exchange key
+local function claim_exchange(self, storage, cookie_name, old_key, new_key, current_time)
+  local exchange_key, err = get_exchange_key(old_key)
+  if not exchange_key then
+    return nil, err
+  end
+
+  local value = fmt("%s%d:%s", EXCHANGE_STALE, current_time + self.stale_ttl, new_key)
+  local ok, err = storage:add(cookie_name, exchange_key, value, get_exchange_ttl(self), current_time)
+  if ok == nil then
+    return nil, errmsg(err, "unable to claim session exchange")
+  end
+
+  return ok, nil, exchange_key
+end
+
+
+---
+-- Revokes the exchanges of the session.
+--
+-- Marks the session as revoked so that it cannot be exchanged anymore,
+-- and destroys the sessions that it was exchanged for.
+--
+-- @treturn true|nil ok
+-- @treturn string error message
+local function revoke_exchanges(self, storage, cookie_name, key, current_time, metadata)
+  local ttl = get_exchange_ttl(self)
+  for _ = 1, EXCHANGE_MAX_HOPS do
+    local exchange_key, err = get_exchange_key(key)
+    if not exchange_key then
+      return nil, err
+    end
+
+    local added, err = storage:add(cookie_name, exchange_key, EXCHANGE_REVOKED, ttl, current_time)
+    if added == nil then
+      return nil, errmsg(err, "unable to revoke session exchange")
+    end
+
+    if added then
+      return true
+    end
+
+    local value, err = storage:get(cookie_name, exchange_key, current_time)
+    if not value then
+      if err then
+        log(WARN, "[session] ", errmsg(err, "unable to read session exchange"))
+      end
+
+      return true
+    end
+
+    local successor = get_exchange_successor(value)
+    if not successor then
+      return true
+    end
+
+    local ok, err = storage:set(cookie_name, exchange_key, EXCHANGE_REVOKED, ttl, current_time)
+    if not ok then
+      return nil, errmsg(err, "unable to revoke session exchange")
+    end
+
+    ok, err = storage:delete(cookie_name, successor, current_time, metadata)
+    if not ok then
+      return nil, errmsg(err, "unable to destroy exchanged session")
+    end
+
+    key = successor
+  end
+
+  log(WARN, "[session] session exchange chain exceeded ", EXCHANGE_MAX_HOPS, " hops")
 
   return true
 end
@@ -1304,11 +1442,28 @@ local function save(self, state, remember)
       end
     end
 
+    local exchange_key
+    if old_key and get_exchange_storage(self) then
+      local claimed, err
+      claimed, err, exchange_key = claim_exchange(self, storage, cookie_name, old_key, key, current_time)
+      if claimed == nil then
+        return nil, err
+      end
+
+      if not claimed then
+        return nil, STALE_ERROR, true
+      end
+    end
+
     local store_ttl = get_store_ttl(self, remember, creation_time, current_time)
     local store_metadata = get_store_metadata(self)
 
     local ok, err = storage:set(cookie_name, key, data, store_ttl, current_time, old_key, self.stale_ttl, store_metadata)
     if not ok then
+      if exchange_key then
+        storage:delete(cookie_name, exchange_key, current_time)
+      end
+
       return nil, errmsg(err, "unable to store session data")
     end
 
@@ -1455,7 +1610,15 @@ local function destroy(self, remember)
         return nil, err
       end
 
-      local ok, err = storage:delete(cookie_name, key, meta.timestamp, get_store_metadata(self))
+      local store_metadata = get_store_metadata(self)
+      if get_exchange_storage(self) then
+        local ok, err = revoke_exchanges(self, storage, cookie_name, key, time(), store_metadata)
+        if not ok then
+          return nil, err
+        end
+      end
+
+      local ok, err = storage:delete(cookie_name, key, meta.timestamp, store_metadata)
       if not ok then
         return nil, errmsg(err, "unable to destroy session")
       end
@@ -1681,7 +1844,7 @@ end
 function fake_info_mt:save()
   local session = self.session
   assert(session.state ~= STATE_CLOSED, "unable to save session info on closed session")
-  if session.state ~= STATE_OPEN then
+  if not is_open(session) then
     return nil, "unable to save session info on nonexistent session"
   end
   return session:save()
@@ -1774,8 +1937,12 @@ end
 function info_mt:save()
   local session = self.session
   assert(session.state ~= STATE_CLOSED, "unable to save session info on closed session")
-  if session.state ~= STATE_OPEN then
+  if not is_open(session) then
     return nil, "unable to save session info on nonexistent session"
+  end
+
+  if session.state == STATE_STALE then
+    return nil, STALE_ERROR
   end
 
   local data = self.data
@@ -2102,9 +2269,17 @@ function metatable:open()
     return nil, err
   end
 
-  local ok, err = save(self, nil, true)
+  local ok, err, stale = save(self, nil, true)
   if not ok then
-    return nil, err
+    if not stale then
+      return nil, err
+    end
+
+    -- another request already restored the session from the remember cookie,
+    -- so this one can only read it
+    self.state = STATE_STALE
+    self.meta = DUMMY_META
+    return true
   end
 
   self.state = STATE_NEW
@@ -2131,9 +2306,16 @@ end
 -- @treturn string error message
 function metatable:save()
   assert(self.state ~= STATE_CLOSED, "unable to save closed session")
+  if self.state == STATE_STALE then
+    return nil, STALE_ERROR
+  end
 
-  local ok, err = save(self)
+  local ok, err, stale = save(self)
   if not ok then
+    if stale then
+      self.state = STATE_STALE
+    end
+
     return nil, err
   end
 
@@ -2142,8 +2324,8 @@ function metatable:save()
       open(self, true, true)
     end
 
-    local ok, err = save(self, nil, true)
-    if not ok then
+    local ok, err, stale = save(self, nil, true)
+    if not ok and not stale then
       log(WARN, "[session] ", err)
     end
   end
@@ -2164,8 +2346,13 @@ end
 -- @treturn string error message
 function metatable:touch()
   assert(self.state ~= STATE_CLOSED, "unable to touch closed session")
-  if self.state ~= STATE_OPEN then
+  if not is_open(self) then
     return nil, "unable to touch nonexistent session"
+  end
+
+  -- the session was exchanged by another request, and that response carries the new cookie
+  if self.state == STATE_STALE then
+    return true
   end
 
   local meta = self.meta
@@ -2219,8 +2406,13 @@ end
 -- @treturn string error message
 function metatable:refresh()
   assert(self.state ~= STATE_CLOSED, "unable to refresh closed session")
-  if self.state ~= STATE_OPEN then
+  if not is_open(self) then
     return nil, "unable to refresh nonexistent session"
+  end
+
+  -- the session was exchanged by another request, and that response carries the new cookie
+  if self.state == STATE_STALE then
+    return true
   end
 
   local rolling_timeout = self.rolling_timeout
@@ -2235,7 +2427,13 @@ function metatable:refresh()
   if rolling_timeout > 0 then
     if rolling_elapsed > floor(rolling_timeout * 0.75) then
       -- TODO: in case session was modified before calling this function, the possible remember me cookie needs to be saved too?
-      return save(self)
+      local ok, err, stale = save(self)
+      if not ok and stale then
+        self.state = STATE_STALE
+        return true
+      end
+
+      return ok, err
     end
   end
 
@@ -2261,7 +2459,7 @@ end
 -- @treturn string error message
 function metatable:logout()
   assert(self.state ~= STATE_CLOSED, "unable to logout closed session")
-  if self.state ~= STATE_OPEN then
+  if not is_open(self) then
     return nil, "unable to logout nonexistent session"
   end
 
@@ -2283,8 +2481,12 @@ function metatable:logout()
 
   remove(data, data_index)
 
-  local ok, err = save(self, STATE_CLOSED)
+  local ok, err, stale = save(self, STATE_CLOSED)
   if not ok then
+    if stale then
+      self.state = STATE_STALE
+    end
+
     return nil, err
   end
 
@@ -2292,8 +2494,8 @@ function metatable:logout()
     if not self.remember_meta then
       open(self, true, true)
     end
-    local ok, err = save(self, nil, true)
-    if not ok then
+    local ok, err, stale = save(self, nil, true)
+    if not ok and not stale then
       log(WARN, "[session] ", err)
     end
   end
@@ -2312,7 +2514,7 @@ end
 -- @treturn string error message
 function metatable:destroy()
   assert(self.state ~= STATE_CLOSED, "unable to destroy closed session")
-  if self.state ~= STATE_OPEN then
+  if not is_open(self) then
     return nil, "unable to destroy nonexistent session"
   end
 
@@ -2363,7 +2565,7 @@ end
 -- @treturn string error message
 function metatable:clear_request_cookie()
   assert(self.state ~= STATE_CLOSED, "unable to clear session request cookie on closed session")
-  if self.state ~= STATE_OPEN then
+  if not is_open(self) then
     return nil, "unable to clear session request cookie on nonexistent session"
   end
 
@@ -2392,7 +2594,7 @@ end
 -- @treturn string error message
 function metatable:set_headers(...)
   assert(self.state ~= STATE_CLOSED, "unable to set request/response headers on closed session")
-  if self.state ~= STATE_OPEN then
+  if not is_open(self) then
     return nil, "unable to set request/response headers on nonexistent session"
   end
 
@@ -2419,7 +2621,7 @@ end
 -- @treturn string error message
 function metatable:set_request_headers(...)
   assert(self.state ~= STATE_CLOSED, "unable to set request headers on closed session")
-  if self.state ~= STATE_OPEN then
+  if not is_open(self) then
     return nil, "unable to set request headers on nonexistent session"
   end
 
@@ -2443,7 +2645,7 @@ end
 -- @treturn string error message
 function metatable:set_response_headers(...)
   assert(self.state ~= STATE_CLOSED, "unable to set response headers on closed session")
-  if self.state ~= STATE_OPEN then
+  if not is_open(self) then
     return nil, "unable to set response headers on nonexistent session"
   end
 
@@ -2493,6 +2695,7 @@ local session = {
 -- @field subject Session subject, e.g. `"john.doe@example.com"` (defaults to `nil`)
 -- @field enforce_same_subject When set to `true`, audiences need to share the same subject. The library removes non-subject matching audience data on save.
 -- @field stale_ttl When session is saved a new session is created, stale ttl specifies how long the old one can still be used, e.g. `10` (defaults to `10`) (in seconds)
+-- @field exchange_once When set to `true`, a session can be exchanged for a new one (saved) only once: the first save wins, and the old session can only be read until `stale_ttl` passes. Custom storages need to implement `add`, otherwise an error is raised (defaults to `false`)
 -- @field idling_timeout Idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. `900` (defaults to `900`, or 15 minutes) (in seconds)
 -- @field rolling_timeout Rolling timeout specifies how long the session can be used until it needs to be renewed, e.g. `3600` (defaults to `3600`, or an hour) (in seconds)
 -- @field absolute_timeout Absolute timeout limits how long the session can be renewed, until re-authentication is required, e.g. `86400` (defaults to `86400`, or a day) (in seconds)
@@ -2650,6 +2853,9 @@ local function opt(configuration, name, default)
 
     elseif name == "revocation_error_cache_ttl" then
       assert(type(value) == "number" and value >= 0, "invalid revocation error cache ttl")
+
+    elseif name == "exchange_once" then
+      assert(type(value) == "boolean", "invalid exchange once")
     end
   end
 
@@ -2700,6 +2906,7 @@ function session.init(configuration)
   DEFAULT_REVOCATION_FAIL_MODE       = opt(configuration, "revocation_fail_mode", "open")
   DEFAULT_REVOCATION_CACHE_TTL       = opt(configuration, "revocation_cache_ttl", 5)
   DEFAULT_REVOCATION_ERROR_CACHE_TTL = opt(configuration, "revocation_error_cache_ttl", 5)
+  DEFAULT_EXCHANGE_ONCE              = opt(configuration, "exchange_once", false)
 end
 
 
@@ -2761,9 +2968,14 @@ function session.new(configuration)
   local revocation_fail_mode       = opt(configuration, "revocation_fail_mode",       DEFAULT_REVOCATION_FAIL_MODE)
   local revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl",       DEFAULT_REVOCATION_CACHE_TTL)
   local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULT_REVOCATION_ERROR_CACHE_TTL)
+  local exchange_once              = opt(configuration, "exchange_once",              DEFAULT_EXCHANGE_ONCE)
 
   if storage then
     revocation = nil
+  end
+
+  if exchange_once and storage then
+    assert(type(storage.add) == "function", "session storage does not implement add")
   end
 
   if cookie_prefix == "__Host-" then
@@ -2845,6 +3057,7 @@ function session.new(configuration)
     revocation_fail_mode       = revocation_fail_mode,
     revocation_cache_ttl       = revocation_cache_ttl,
     revocation_error_cache_ttl = revocation_error_cache_ttl,
+    exchange_once              = exchange_once,
     ikm                        = ikm,
     ikm_fallbacks              = ikm_fallbacks,
     request_headers            = request_headers,
