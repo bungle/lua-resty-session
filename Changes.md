@@ -4,6 +4,16 @@ All notable changes to `lua-resty-session` will be documented in this file.
 
 ## [Unreleased]
 ### Added
+- feat(session): `session:set_sid` and `session:get_sid` to keep the session id of an
+  identity provider (e.g. the OpenID Connect `sid` claim) for each audience
+- feat(session): `session:set_issuer` and `session:get_issuer` to keep the issuer for each
+  audience
+- feat(session): `revoke` option and `session.revoke` to revoke sessions by sid or by
+  subject (of an issuer) without the session cookie, e.g. on an OpenID Connect back-channel
+  logout, for server-side storage sessions and for cookie sessions with a revocation storage.
+  Each enabled kind costs one storage lookup when a session that has that value is opened.
+  Servers that are not upgraded yet do not check the revocations.
+
 - feat(session): `reuse_detection` option (with `exchange_once`, for cookie sessions): an exchanged
   session that is presented after `stale_ttl` is a copy, so the sessions exchanged from it are
   revoked too (the request is rejected with `session reused`)
@@ -15,8 +25,20 @@ All notable changes to `lua-resty-session` will be documented in this file.
 ### Changed
 - the revocation cache keeps its entries per revocation storage, identified by its settings (needs
   a cjson with `encode_sort_keys`, from OpenResty 1.31.8.1), and store errors have a cache of their own
-- the revocation of a chain of exchanges (`session:destroy`, reuse detection) writes from the end of
-  the chain back to the session, so that a failure part of the way can be retried
+- fix(session): `session:logout` of one audience no longer creates a remember cookie when the
+  session does not have one (it still rewrites an existing remember cookie without the audience)
+
+### Fixed
+- fix(session): `session:logout` of the last audience of a session that has several audiences
+  raised an error with remember enabled ("attempt to index a nil value"), unless the session
+  was restored from the remember cookie on the same request, or with `enforce_same_subject`
+- fix(session): when `session:logout` of one audience could not rewrite the remember cookie, the
+  old remember cookie was kept, and a restore from it brought back the audience; now the remember
+  cookie is cleared
+- fix(session): `session:destroy` (with `exchange_once`) revoked the session first and then
+  the sessions it was exchanged for, so when a write failed part of the way, a retry with the
+  same cookie did not reach the rest of the chain, which stayed valid; now the session is
+  revoked last (thanks to @Hockenba)
 
 ## [4.4.0] - 2026-12-01
 ### Added

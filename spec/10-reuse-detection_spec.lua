@@ -143,7 +143,8 @@ describe("session: reuse detection", function()
     for key, value in pairs(records) do
       local successor = value:match("^%d+:(.+)$")
       if successor then
-        records[key] = "1:" .. successor
+        -- a time in the past (the time 1 is the one of the records of a revoked chain)
+        records[key] = "2:" .. successor
       end
     end
   end
@@ -368,7 +369,7 @@ describe("session: reuse detection", function()
     session.__set_ngx_header({})
     local ok, err = s:destroy()
     assert.is_nil(ok)
-    assert.equals("unable to mark session revoked (connection refused)", err)
+    assert.equals("unable to mark session revoked (unable to read session exchange (connection refused))", err)
 
     fail_gets = nil
     assert.is_true(s:destroy())

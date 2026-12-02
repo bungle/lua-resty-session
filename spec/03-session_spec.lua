@@ -1,4 +1,5 @@
 local session = require "resty.session"
+local storages = require "spec.storages"
 
 
 local before_each = before_each
@@ -460,41 +461,367 @@ describe("Session", function()
     end)
   end)
 
-  describe("session metadata", function()
-    local cookie_name = "meta_cookie"
-    local subject     = "o'brien@example.com"
+  for _, st in ipairs(storages.names) do
+    describe("session info with storage" .. storages.tags(st), function()
+      local cookie_name = "info_storage_cookie"
 
-    it("is stored with encoded subjects for every audience", function()
-      session.init({
-        cookie_name = cookie_name,
-        storage = "shm",
-        shm = { prefix = "meta" },
-        store_metadata = true,
-      })
-
-      local headers = {}
-      session.__set_ngx_header(headers)
-      local s = session.new({ audience = "a1", subject = subject })
-      assert(s:save())
-      s:close()
-
-      session.__set_ngx_var({
-        ["cookie_" .. cookie_name] = extract_cookie(cookie_name, headers["Set-Cookie"]),
-      })
-      session.__set_ngx_header({})
-      s = session.new({ audience = "a2", subject = subject })
-      local ok, err = s:open()
-      assert.is_nil(ok)
-      assert.equals("missing session audience", err)
-      assert.is_false(s:is_existing())
-      assert(s:save())
-
-      local encode_base64url = require("resty.session.utils").encode_base64url
-      for _, audience in ipairs({ "a1", "a2" }) do
-        local sessions = s.storage:read_metadata(cookie_name, encode_base64url(audience),
-                                                 encode_base64url(subject), ngx.time())
-        assert.is_not_nil(next(sessions or {}))
+      local function open_session(cookie)
+        session.__set_ngx_var({ ["cookie_" .. cookie_name] = cookie })
+        session.__set_ngx_header({})
+        local s = session.new()
+        assert(s:open())
+        return s
       end
+
+      before_each(function()
+        session.init({
+          cookie_name = cookie_name,
+          storage = st,
+          [st] = storages.config(st, "info"),
+        })
+      end)
+
+      it("info:save stores the session info", function()
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s = session.new()
+        s:set("key", "value")
+        assert(s:save())
+        local cookie = extract_cookie(cookie_name, headers["Set-Cookie"])
+
+        s = open_session(cookie)
+        s.info:set("info_key", "info_value")
+        assert.is_true(s.info:save())
+
+        s = open_session(cookie)
+        assert.equals("value", s:get("key"))
+        assert.equals("info_value", s.info:get("info_key"))
+      end)
+
+      it("info:save does not bring back a destroyed session", function()
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s = session.new()
+        assert(s:save())
+        local cookie = extract_cookie(cookie_name, headers["Set-Cookie"])
+
+        s = open_session(cookie)
+        local s2 = open_session(cookie)
+        assert.is_true(s2:destroy())
+
+        s.info:set("info_key", "info_value")
+        local ok, err = s.info:save()
+        assert.is_nil(ok)
+        assert.equals("unable to load session", err)
+
+        session.__set_ngx_var({ ["cookie_" .. cookie_name] = cookie })
+        ok = session.new():open()
+        assert.is_nil(ok)
+      end)
+    end)
+  end
+
+  for _, st in ipairs(storages.names) do
+    describe("session metadata" .. storages.tags(st), function()
+      local cookie_name = "meta_cookie"
+      local subject     = "o'brien@example.com"
+
+      it("is stored with encoded subjects for every audience", function()
+        session.init({
+          cookie_name = cookie_name,
+          storage = st,
+          [st] = storages.config(st, "meta"),
+          store_metadata = true,
+        })
+
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s = session.new({ audience = "a1", subject = subject })
+        assert(s:save())
+        s:close()
+
+        session.__set_ngx_var({
+          ["cookie_" .. cookie_name] = extract_cookie(cookie_name, headers["Set-Cookie"]),
+        })
+        session.__set_ngx_header({})
+        s = session.new({ audience = "a2", subject = subject })
+        local ok, err = s:open()
+        assert.is_nil(ok)
+        assert.equals("missing session audience", err)
+        assert.is_false(s:is_existing())
+        assert(s:save())
+
+        local encode_base64url = require("resty.session.utils").encode_base64url
+        for _, audience in ipairs({ "a1", "a2" }) do
+          local sessions = s.storage:read_metadata(cookie_name, encode_base64url(audience),
+                                                   encode_base64url(subject), ngx.time())
+          assert.is_not_nil(next(sessions or {}))
+        end
+      end)
+    end)
+  end
+
+  for _, storage in ipairs({ "cookie", "shm" }) do
+    describe("logout of one audience with remember (" .. storage .. " storage)", function()
+      local cookie_name = "logout_cookie"
+      local remember_cookie_name = "logout_remember"
+
+      local function init(remember)
+        session.init({
+          cookie_name = cookie_name,
+          remember_cookie_name = remember_cookie_name,
+          storage = storage ~= "cookie" and storage or nil,
+          shm = { prefix = "logout" },
+          remember = remember,
+        })
+      end
+
+      local function open(cookies, audience)
+        session.__set_ngx_var({
+          ["cookie_" .. cookie_name] = cookies.session,
+          ["cookie_" .. remember_cookie_name] = cookies.remember,
+        })
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s = session.new({ audience = audience })
+        local ok, err = s:open()
+        return s, ok, err, headers
+      end
+
+      local function cookies_of(headers)
+        local cookies = headers["Set-Cookie"]
+        return {
+          session = extract_cookie(cookie_name, cookies),
+          remember = extract_cookie(remember_cookie_name, cookies),
+        }
+      end
+
+      -- a session with audiences a1 and a2
+      local function login()
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s = session.new({ audience = "a1" })
+        s:set_subject("john")
+        assert(s:save())
+        local cookies = cookies_of(headers)
+
+        local ok, _
+        s, ok, _, headers = open(cookies, "a2")
+        assert.is_nil(ok)
+        s:set_subject("john")
+        assert(s:save())
+        return cookies_of(headers)
+      end
+
+      it("does not create a remember cookie", function()
+        init(false)
+        local cookies = login()
+        assert.equals("", cookies.remember)
+
+        init(true)
+        local s, ok, _, headers = open(cookies, "a2")
+        assert.is_true(ok)
+        assert.is_true(s:logout())
+        assert.equals("", extract_cookie(remember_cookie_name, headers["Set-Cookie"] or {}))
+        assert.is_not_equal("", extract_cookie(cookie_name, headers["Set-Cookie"]))
+      end)
+
+      if storage == "shm" then
+        it("clears the remember cookie when it cannot be written", function()
+          local utils = require "resty.session.utils"
+          local shm = utils.load_storage("shm", { shm = { prefix = "logout" } })
+          local failing = false
+          local store = setmetatable({
+            set = function(_, name, ...)
+              if failing and name == remember_cookie_name then
+                return nil, "set failed"
+              end
+              return shm:set(name, ...)
+            end,
+          }, { __index = function(_, method)
+            return function(_, ...)
+              return shm[method](shm, ...)
+            end
+          end })
+
+          session.init({
+            cookie_name = cookie_name,
+            remember_cookie_name = remember_cookie_name,
+            storage = store,
+            remember = true,
+          })
+          local cookies = login()
+
+          local s, ok, _, headers = open(cookies, "a2")
+          assert.is_true(ok)
+          failing = true
+          assert.is_true(s:logout())
+          failing = false
+          local cleared
+          for _, v in ipairs(headers["Set-Cookie"]) do
+            if v:find(remember_cookie_name .. "=;", 1, true) == 1 then
+              cleared = true
+            end
+          end
+          assert.is_true(cleared)
+
+          -- the old remember cookie does not restore the session anymore
+          _, ok = open({ remember = cookies.remember }, "a1")
+          assert.is_nil(ok)
+        end)
+      end
+
+      it("removes the audience from the remember cookie", function()
+        init(true)
+        local cookies = login()
+        assert.is_not_equal("", cookies.remember)
+
+        local s, ok, _, headers = open(cookies, "a2")
+        assert.is_true(ok)
+        assert.is_true(s:logout())
+        local remember = extract_cookie(remember_cookie_name, headers["Set-Cookie"])
+        assert.is_not_equal("", remember)
+
+        -- restoring from the remember cookie brings back only the other audience
+        _, ok = open({ remember = remember }, "a2")
+        assert.is_nil(ok)
+        _, ok = open({ remember = remember }, "a1")
+        assert.is_true(ok)
+      end)
+    end)
+  end
+
+  describe("session sid and issuer", function()
+    local cookie_name = "sid_cookie"
+    local remember_cookie_name = "sid_remember_cookie"
+
+    local function reopen(headers, audience, remember_only)
+      local cookies = {}
+      if not remember_only then
+        cookies["cookie_" .. cookie_name] = extract_cookie(cookie_name, headers["Set-Cookie"])
+      end
+      cookies["cookie_" .. remember_cookie_name] = extract_cookie(remember_cookie_name, headers["Set-Cookie"])
+      session.__set_ngx_var(cookies)
+      local new_headers = {}
+      session.__set_ngx_header(new_headers)
+      local s = session.new({ audience = audience, remember = remember_only })
+      return s, new_headers
+    end
+
+    for _, storage in ipairs({ "cookie", unpack(storages.names) }) do
+      local tags = storage == "cookie" and "" or storages.tags(storage)
+      describe("with " .. storage .. " storage" .. tags, function()
+        before_each(function()
+          session.init({
+            cookie_name = cookie_name,
+            remember_cookie_name = remember_cookie_name,
+            storage = storage ~= "cookie" and storage or nil,
+            [storage] = storages.config(storage, "sid"),
+            store_metadata = storage ~= "cookie",
+          })
+        end)
+
+        it("are kept for each audience", function()
+          local headers = {}
+          session.__set_ngx_header(headers)
+          local s = session.new({ audience = "a1" })
+          assert.is_nil(s:get_sid())
+          assert.is_nil(s:get_issuer())
+          s:set_subject("john")
+          s:set_sid("op-sid")
+          s:set_issuer("https://op.example")
+          assert.equals("op-sid", s:get_sid())
+          assert.equals("https://op.example", s:get_issuer())
+          assert(s:save())
+
+          local s2, headers2 = reopen(headers, "a2")
+          local ok, err = s2:open()
+          assert.is_nil(ok)
+          assert.equals("missing session audience", err)
+          assert.is_nil(s2:get_sid())
+          assert.is_nil(s2:get_issuer())
+          assert(s2:save())
+
+          local s3 = reopen(headers2, "a1")
+          assert(s3:open())
+          assert.equals("john", s3:get_subject())
+          assert.equals("op-sid", s3:get_sid())
+          assert.equals("https://op.example", s3:get_issuer())
+          s3:set_sid(nil)
+          s3:set_issuer(nil)
+          assert.is_nil(s3:get_sid())
+          assert.is_nil(s3:get_issuer())
+
+          local s4 = reopen(headers2, "a2")
+          assert(s4:open())
+          assert.is_nil(s4:get_subject())
+          assert.is_nil(s4:get_sid())
+          assert.is_nil(s4:get_issuer())
+        end)
+
+        it("keeps an issuer without a subject or a sid", function()
+          local headers = {}
+          session.__set_ngx_header(headers)
+          local s = session.new()
+          s:set_issuer("https://op.example")
+          assert(s:save())
+
+          s = reopen(headers)
+          assert(s:open())
+          -- not false, nor a JSON null
+          assert.is_nil(s:get_subject())
+          assert.is_nil(s:get_sid())
+          assert.equals("https://op.example", s:get_issuer())
+          assert(s:save())
+        end)
+
+        it("keeps a sid without a subject", function()
+          local headers = {}
+          session.__set_ngx_header(headers)
+          local s = session.new()
+          s:set_sid("op-sid")
+          assert(s:save())
+
+          s = reopen(headers)
+          assert(s:open())
+          -- not false, nor a JSON null
+          assert.is_nil(s:get_subject())
+          assert.equals("op-sid", s:get_sid())
+          assert(s:save())
+        end)
+
+        it("are restored from the remember cookie", function()
+          local headers = {}
+          session.__set_ngx_header(headers)
+          local s = session.new({ remember = true })
+          s:set_subject("john")
+          s:set_sid("op-sid")
+          s:set_issuer("https://op.example")
+          assert(s:save())
+
+          s = reopen(headers, nil, true)
+          assert(s:open())
+          assert.is_true(s:is_existing())
+          assert.equals("john", s:get_subject())
+          assert.equals("op-sid", s:get_sid())
+          assert.equals("https://op.example", s:get_issuer())
+        end)
+      end)
+    end
+
+    it("must be strings", function()
+      local s = session.new()
+      assert.has_error(function() s:set_sid(1) end, "invalid sid")
+      assert.has_error(function() s:set_issuer(1) end, "invalid issuer")
+    end)
+
+    it("cannot be used on a closed session", function()
+      local s = session.new()
+      s:close()
+      assert.has_error(function() s:set_sid("op-sid") end, "unable to set sid on closed session")
+      assert.has_error(function() s:get_sid() end, "unable to get sid on closed session")
+      assert.has_error(function() s:set_issuer("https://op.example") end, "unable to set issuer on closed session")
+      assert.has_error(function() s:get_issuer() end, "unable to get issuer on closed session")
     end)
   end)
 

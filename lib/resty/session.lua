@@ -112,48 +112,8 @@ local FLAG_BIND_SCHEME     = 0x0200 -- 0000 0010 0000 0000
 local FLAG_BIND_USER_AGENT = 0x0400 -- 0000 0100 0000 0000
 
 
-local DEFAULT_IKM
-local DEFAULT_IKM_FALLBACKS
-local DEFAULT_COOKIE_PREFIX
-local DEFAULT_COOKIE_NAME
-local DEFAULT_COOKIE_PATH
-local DEFAULT_COOKIE_DOMAIN
-local DEFAULT_COOKIE_HTTP_ONLY
-local DEFAULT_COOKIE_SECURE
-local DEFAULT_COOKIE_PRIORITY
-local DEFAULT_COOKIE_SAME_SITE
-local DEFAULT_COOKIE_SAME_PARTY
-local DEFAULT_COOKIE_PARTITIONED
-local DEFAULT_REMEMBER
-local DEFAULT_REMEMBER_SAFETY
-local DEFAULT_REMEMBER_COOKIE_NAME
-local DEFAULT_AUDIENCE
-local DEFAULT_SUBJECT
-local DEFAULT_ENFORCE_SAME_SUBJECT
-local DEFAULT_STALE_TTL
-local DEFAULT_IDLING_TIMEOUT
-local DEFAULT_ROLLING_TIMEOUT
-local DEFAULT_ABSOLUTE_TIMEOUT
-local DEFAULT_REMEMBER_ROLLING_TIMEOUT
-local DEFAULT_REMEMBER_ABSOLUTE_TIMEOUT
-local DEFAULT_HASH_STORAGE_KEY
-local DEFAULT_HASH_SUBJECT
-local DEFAULT_STORE_METADATA
-local DEFAULT_TOUCH_THRESHOLD
-local DEFAULT_COMPRESSION_THRESHOLD
-local DEFAULT_FLAGS
-local DEFAULT_REQUEST_HEADERS
-local DEFAULT_RESPONSE_HEADERS
-local DEFAULT_STORAGE
-local DEFAULT_REVOCATION
-local DEFAULT_REVOCATION_FAIL_MODE
-local DEFAULT_REVOCATION_CACHE_TTL
-local DEFAULT_REVOCATION_ERROR_CACHE_TTL
-local DEFAULT_STORAGE_CACHE_TTL
-local DEFAULT_STORAGE_CACHE_SIZE
-local DEFAULT_REVOCATION_ID
-local DEFAULT_EXCHANGE_ONCE
-local DEFAULT_REUSE_DETECTION
+-- the defaults set with session.init
+local DEFAULTS = {}
 
 
 local DUMMY_META = {}
@@ -504,6 +464,176 @@ local function handle_revocation_error(self, err, msg)
 end
 
 
+--
+-- Revocation marks.
+--
+-- A mark revokes the sessions of a sid or of a subject (of an issuer) that were
+-- authenticated at or before the time of the mark, in every audience. Only the
+-- audiences that have the sid or the subject are revoked, the other audiences of
+-- a session stay. Marks are kept in the session storage, or for cookie sessions
+-- in the revocation storage, under a hash of the kind, the issuer, and the value,
+-- so that they have the size of a session key and do not reveal the subjects.
+local is_entry_revoked, write_revocation_mark do
+  local tostring = tostring
+
+  local REVOKE_KINDS = { "sid", "subject" }
+  local REVOKE_ENTRY_INDEXES = { sid = 4, subject = 3 }
+
+  local function get_mark_key(kind, issuer, value)
+    issuer = issuer or ""
+    return sha256_storage_key(fmt("r:%s:%d:%s:%d:%s", kind, #issuer, issuer, #value, value))
+  end
+
+  -- returns the time of the mark, `false` when there is none
+  local function read_mark(self, key)
+    local cookie_name = self.cookie_name
+    local storage = self.storage
+    if storage then
+      local cached = storage_cache_get(self, cookie_name, key)
+      if cached ~= nil then
+        return cached
+      end
+
+      local value, err = storage:get(cookie_name, key, time())
+      if err then
+        return nil, errmsg(err, "unable to check session revocation")
+      end
+
+      local revoked_at = false
+      if value then
+        revoked_at = tonumber(value)
+        if not revoked_at then
+          return nil, "invalid session revocation mark"
+        end
+      end
+
+      storage_cache_set(self, cookie_name, key, revoked_at)
+
+      return revoked_at
+    end
+
+    local cache_ttl = self.revocation_cache_ttl
+    local error_cache_ttl = self.revocation_error_cache_ttl
+    if cache_ttl > 0 or error_cache_ttl > 0 then
+      local cached, err = revocation_cache_get(self, cookie_name, key)
+      if err then
+        return nil, err
+      end
+
+      if cached ~= nil then
+        return cached
+      end
+    end
+
+    local value, err = self.revocation:get(cookie_name, key, time())
+    local revoked_at = false
+    if value and not err then
+      revoked_at = tonumber(value)
+      if not revoked_at then
+        err = "invalid session revocation mark"
+      end
+    end
+
+    if err then
+      local ok, revocation_err = handle_revocation_error(self, err, "unable to check session revocation")
+      if not ok then
+        if error_cache_ttl > 0 then
+          revocation_error_cache_set(self, cookie_name, key, revocation_err, error_cache_ttl)
+        end
+
+        return nil, revocation_err
+      end
+
+      if error_cache_ttl > 0 then
+        revocation_error_cache_set(self, cookie_name, key, false, error_cache_ttl)
+      end
+
+      return false
+    end
+
+    if cache_ttl > 0 then
+      revocation_cache_set(self, cookie_name, key, revoked_at, cache_ttl)
+    end
+
+    return revoked_at
+  end
+
+  is_entry_revoked = function(self, entry)
+    local auth_time = entry[6]
+    if not auth_time then
+      return false
+    end
+
+    local revoke = self.revoke_kinds
+    for i = 1, #REVOKE_KINDS do
+      local kind = REVOKE_KINDS[i]
+      local value = revoke[kind] and entry[REVOKE_ENTRY_INDEXES[kind]]
+      if value then
+        local key, err = get_mark_key(kind, entry[5], value)
+        if not key then
+          return nil, err
+        end
+
+        local revoked_at
+        revoked_at, err = read_mark(self, key)
+        if err then
+          return nil, err
+        end
+
+        if revoked_at and auth_time <= revoked_at then
+          return true
+        end
+      end
+    end
+
+    return false
+  end
+
+  write_revocation_mark = function(self, kind, issuer, value, ttl)
+    local revoke = self.revoke_kinds
+    if not revoke or not revoke[kind] then
+      return nil, "revoking sessions by " .. kind .. " is not enabled"
+    end
+
+    if not ttl then
+      local absolute_timeout = self.absolute_timeout
+      local remember_absolute_timeout = self.remember_absolute_timeout
+      if absolute_timeout == 0 or remember_absolute_timeout == 0 then
+        return nil, "revocation ttl is required when sessions have no absolute timeout"
+      end
+
+      ttl = max(absolute_timeout, remember_absolute_timeout) + self.stale_ttl
+    end
+
+    local key, err = get_mark_key(kind, issuer, value)
+    if not key then
+      return nil, err
+    end
+
+    local revoked_at = time()
+    local cookie_name = self.cookie_name
+    local store = self.storage or self.revocation
+    local ok
+    ok, err = store:set(cookie_name, key, tostring(revoked_at), ttl, revoked_at)
+    if not ok then
+      return nil, errmsg(err, "unable to revoke sessions")
+    end
+
+    if self.storage then
+      storage_cache_set(self, cookie_name, key, revoked_at)
+
+    else
+      local cache_ttl = self.revocation_cache_ttl
+      if cache_ttl > 0 then
+        revocation_cache_set(self, cookie_name, key, revoked_at, cache_ttl)
+      end
+    end
+
+    return true
+  end
+end
+
+
 local EXCHANGE_KEY_PREFIX = "x:"
 -- Exchange records of storage sessions live stale_ttl plus this margin, so that a record
 -- outlives the data of the session it was exchanged from (which is expired to stale_ttl
@@ -599,106 +729,119 @@ end
 --
 -- Marks the session as revoked so that it cannot be exchanged anymore,
 -- and revokes (cookie sessions) or destroys (storage sessions) the sessions
--- that it was exchanged for. The chain is followed first and revoked from its end
--- back to the session, so that a failure part of the way leaves the record of the
--- session in place and a retry finishes the job.
+-- that it was exchanged for.
+--
+-- The sessions after the session are revoked first, and their records keep the
+-- key of the session that they were exchanged for (`1:<key>`), and the record
+-- of the session is replaced last. When a write (or a read) fails, the records
+-- still lead to the rest of the chain, so that a retry with the same session
+-- revokes it.
 --
 -- @treturn true|nil ok
 -- @treturn string error message
 local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl, metadata)
   local storage = self.storage
+  local first_key = key
+  local first_record_key
+  for i = 1, EXCHANGE_MAX_HOPS do
+    local record_key, err = get_exchange_record_key(self, key)
+    if not record_key then
+      return nil, err
+    end
 
-  -- Follows the chain of exchanges and returns the sessions that have a successor.
-  -- The end of the chain is claimed on the way, so it cannot be exchanged anymore.
-  local function get_path()
-    local path = {}
-    for _ = 1, EXCHANGE_MAX_HOPS do
-      local record_key, err = get_exchange_record_key(self, key)
-      if not record_key then
-        return nil, err
+    -- claim the record first, as the session is usually the end of the chain
+    -- (one write instead of a read and a write)
+    local added, err = store:add(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
+    if added == nil then
+      return nil, err
+    end
+
+    if added then
+      -- the end of the chain, now revoked
+      if not storage then
+        cache_revoked(self, cookie_name, key)
       end
 
-      local value, err = store:get(cookie_name, record_key, current_time)
-      if err then
-        return nil, err
-      end
+      break
+    end
 
-      if not value then
-        -- no record, so this is the end of the chain
-        local added, add_err = store:add(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
-        if added == nil then
-          return nil, add_err
-        end
+    local value, err = store:get(cookie_name, record_key, current_time)
+    if err then
+      return nil, errmsg(err, "unable to read session exchange")
+    end
 
-        if added then
-          if not storage then
-            cache_revoked(self, cookie_name, key)
-          end
+    if not value then
+      -- expired in the meantime
+      break
+    end
 
-          return path
-        end
-
-        -- another request has exchanged the session in the meantime
-        value, err = store:get(cookie_name, record_key, current_time)
-        if err then
-          return nil, err
-        end
-
-        if not value then
-          return path
-        end
-      end
-
-      local revoked_at, successor = parse_revocation(value)
-      if revoked_at and not successor then
+    local revoked_at, successor = parse_revocation(value)
+    if not successor then
+      if revoked_at then
         -- already revoked
         if not storage then
           cache_revoked(self, cookie_name, key)
         end
 
-        return path
+      elseif i > 1 then
+        -- an invalid record
+        local ok, err = store:set(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
+        if not ok then
+          return nil, err
+        end
+
+        if not storage then
+          cache_revoked(self, cookie_name, key)
+        end
+
+      else
+        first_record_key = record_key
       end
 
-      -- an exchanged session, or an invalid record to replace
-      path[#path + 1] = { key = key, record_key = record_key, successor = successor }
-      if not successor then
-        return path
-      end
-
-      key = successor
+      break
     end
 
-    log(WARN, "[session] session exchange chain exceeded ", EXCHANGE_MAX_HOPS, " hops")
-
-    return path
-  end
-
-  local path, err = get_path()
-  if not path then
-    return nil, err
-  end
-
-  -- Revoke from the end of the chain back to the session, so that a failure part
-  -- of the way leaves the record of the session in place, and a retry finds the
-  -- rest of the chain again.
-  for i = #path, 1, -1 do
-    local step = path[i]
-    if storage and step.successor then
-      local ok, err = store:delete(cookie_name, step.successor, current_time, metadata)
+    if storage then
+      local ok, err = store:delete(cookie_name, successor, current_time, metadata)
       if not ok then
         return nil, errmsg(err, "unable to destroy exchanged session")
       end
 
-      storage_cache_delete(cookie_name, step.successor)
+      storage_cache_delete(cookie_name, successor)
     end
 
-    local ok, err = store:set(cookie_name, step.record_key, REVOCATION_MARK, ttl, current_time)
+    if i == 1 then
+      -- the record of the session is replaced last
+      first_record_key = record_key
+
+    elseif revoked_at ~= 1 then
+      -- revoked (since time 1, like the revocation mark), and still leads to
+      -- the rest of the chain
+      local ok, err = store:set(cookie_name, record_key, REVOCATION_MARK .. ":" .. successor, ttl, current_time)
+      if not ok then
+        return nil, err
+      end
+
+      if not storage then
+        cache_revoked(self, cookie_name, key)
+      end
+    end
+
+    key = successor
+
+    if i == EXCHANGE_MAX_HOPS then
+      log(WARN, "[session] session exchange chain exceeded ", EXCHANGE_MAX_HOPS, " hops")
+    end
+  end
+
+  if first_record_key then
+    local ok, err = store:set(cookie_name, first_record_key, REVOCATION_MARK, ttl, current_time)
     if not ok then
       return nil, err
     end
 
     if not storage then
-      cache_revoked(self, cookie_name, step.key)
+      cache_revoked(self, cookie_name, first_key)
     end
   end
 
@@ -823,9 +966,11 @@ local function is_session_revoked(self, sid, cookie_name, skip_cache)
 
   local revoked = revoked_at ~= nil
 
-  -- an exchanged session that is presented after its stale ttl is not cached as
-  -- revoked, so that every request tries again to revoke the chain, until it is
-  local reused = revoked and successor ~= nil
+  -- an exchanged session that is presented after its stale ttl (the revocation of a
+  -- chain also leaves records with the revocation time 1 that lead to the next session)
+  -- is not cached as revoked, so that every request tries again to revoke the chain,
+  -- until it is
+  local reused = revoked and successor ~= nil and revoked_at > 1
   if cache_ttl > 0 and not (reused and self.reuse_detection) then
     revocation_cache_set(self, cookie_name, key, revoked, cache_ttl)
   end
@@ -955,6 +1100,110 @@ local function get_store_metadata(self)
     audiences = audiences,
     subjects = subjects,
   }
+end
+
+
+--
+-- Encodes and decodes the session data.
+--
+-- The entries of the session data are
+-- `{ data, audience, subject, sid, issuer, auth_time }`.
+-- A missing value before a later one is stored as `false` (instead of a JSON
+-- null), so that older versions, that do not know the later values, read it as
+-- a missing value.
+--
+-- With `revoke`, the entries that have a subject or a sid also have the time
+-- (in seconds) when they were authenticated. It is stored relative to the
+-- creation time of the session, and only when it differs from it, so a login
+-- that creates the session stores nothing.
+local encode_data, decode_data do
+  local ENTRY_FIRST     = 3 -- subject
+  local ENTRY_AUTH_TIME = 6
+  local ENTRY_LAST      = ENTRY_AUTH_TIME
+
+  local function restore_entries(data)
+    for i = 1, #data do
+      local entry = data[i]
+      for j = ENTRY_FIRST, ENTRY_LAST do
+        local value = entry[j]
+        -- `false`, or a JSON null (userdata)
+        if value == false or type(value) == "userdata" then
+          entry[j] = nil
+        end
+      end
+    end
+  end
+
+  encode_data = function(data, revoke, creation_time, current_time)
+    local count = #data
+    for i = 1, count do
+      local entry = data[i]
+      local auth_time = entry[ENTRY_AUTH_TIME]
+      if auth_time == nil and revoke and (entry[3] ~= nil or entry[4] ~= nil) then
+        -- a new login
+        auth_time = current_time
+        entry[ENTRY_AUTH_TIME] = auth_time
+      end
+
+      -- relative to the creation time, and nothing when it is the creation time
+      if auth_time ~= nil then
+        local offset = auth_time - creation_time
+        entry[ENTRY_AUTH_TIME] = offset ~= 0 and offset or nil
+      end
+
+      local last
+      for j = ENTRY_LAST, ENTRY_FIRST + 1, -1 do
+        if entry[j] ~= nil then
+          last = j
+          break
+        end
+      end
+
+      if last then
+        for j = ENTRY_FIRST, last - 1 do
+          if entry[j] == nil then
+            entry[j] = false
+          end
+        end
+      end
+    end
+
+    local json, err = encode_json(data)
+    restore_entries(data)
+
+    for i = 1, count do
+      local entry = data[i]
+      local offset = entry[ENTRY_AUTH_TIME]
+      if offset ~= nil then
+        entry[ENTRY_AUTH_TIME] = creation_time + offset
+      elseif revoke and (entry[3] ~= nil or entry[4] ~= nil) then
+        entry[ENTRY_AUTH_TIME] = creation_time
+      end
+    end
+
+    return json, err
+  end
+
+  decode_data = function(json, revoke, creation_time)
+    local data, err = decode_json(json)
+    if not data then
+      return nil, err
+    end
+
+    restore_entries(data)
+
+    for i = 1, #data do
+      local entry = data[i]
+      local offset = entry[ENTRY_AUTH_TIME]
+      if offset ~= nil then
+        entry[ENTRY_AUTH_TIME] = creation_time + offset
+      elseif revoke and (entry[3] ~= nil or entry[4] ~= nil) then
+        entry[ENTRY_AUTH_TIME] = creation_time
+      end
+    end
+
+    return data
+  end
 end
 
 
@@ -1417,9 +1666,43 @@ local function open(self, remember, meta_only)
       end
     end
 
-    data, err = decode_json(plaintext)
+    data, err = decode_data(plaintext, self.revoke_kinds, creation_time)
     if not data then
       return nil, errmsg(err, "unable to json decode session data")
+    end
+  end
+
+  -- drops the revoked audiences: the requested one, or when restoring from the
+  -- remember cookie, all of them (the other ones are checked when they are opened)
+  local audience_revoked
+  if self.revoke_kinds then
+    for i = #data, 1, -1 do
+      local entry = data[i]
+      if remember or entry[2] == audience then
+        local entry_revoked, err = is_entry_revoked(self, entry)
+        if err then
+          return nil, err
+        end
+
+        if entry_revoked then
+          remove(data, i)
+          if info_data then
+            info_data[entry[2]] = nil
+          end
+
+          audience_revoked = true
+        end
+      end
+    end
+
+    if audience_revoked and #data == 0 then
+      if remember then
+        self.remember_meta = DUMMY_REMEMBER_META
+      else
+        self.meta = DUMMY_META
+      end
+
+      return nil, "session revoked"
     end
   end
 
@@ -1441,7 +1724,7 @@ local function open(self, remember, meta_only)
     self.state = STATE_NEW
     self.data = data
     self.data_index = count + 1
-    return nil, "missing session audience", true
+    return nil, audience_revoked and "session revoked" or "missing session audience", true
   end
 
   self.state = stale and STATE_STALE or STATE_OPEN
@@ -1519,7 +1802,7 @@ local function save(self, state, remember)
       end
     end
 
-    data, err = encode_json(data)
+    data, err = encode_data(data, self.revoke_kinds, creation_time, current_time)
     if not data then
       return nil, errmsg(err, "unable to json encode session data")
     end
@@ -2133,6 +2416,56 @@ local function get_remember(self)
 end
 
 
+-- With `revoke`, the other audiences of a session are checked before they are
+-- copied to a new remember cookie: a request checks only its own audience, and
+-- a remember cookie created after a revocation would otherwise carry a revoked
+-- audience for longer than the revocation is kept. The current audience was
+-- checked when the session was opened (or is a new login).
+local function drop_revoked_audiences(self)
+  if not self.revoke_kinds or not get_remember(self) then
+    return true
+  end
+
+  if not self.remember_meta then
+    open(self, true, true)
+  end
+
+  local remember_meta = self.remember_meta
+  if remember_meta and remember_meta.creation_time then
+    -- the remember cookie exists, and was checked when it was created
+    return true
+  end
+
+  local data = self.data
+  local data_index = self.data_index
+  local info_data = self.info and self.info.data
+  for i = #data, 1, -1 do
+    if i ~= data_index then
+      local entry = data[i]
+      local revoked, err = is_entry_revoked(self, entry)
+      if err then
+        return nil, err
+      end
+
+      if revoked then
+        remove(data, i)
+        if info_data then
+          info_data[entry[2]] = nil
+        end
+
+        if i < data_index then
+          data_index = data_index - 1
+        end
+      end
+    end
+  end
+
+  self.data_index = data_index
+
+  return true
+end
+
+
 local function set_property_header(self, property_header, set_header)
   local name = HEADERS[property_header]
   if not name then
@@ -2539,7 +2872,11 @@ end
 -- session.set_subject("john@doe.com")
 function metatable:set_subject(subject)
   assert(self.state ~= STATE_CLOSED, "unable to set subject on closed session")
-  self.data[self.data_index][3] = subject
+  local entry = self.data[self.data_index]
+  if entry[3] ~= subject then
+    entry[3] = subject
+    entry[6] = nil -- a new login
+  end
 end
 
 
@@ -2557,6 +2894,90 @@ end
 function metatable:get_subject()
   assert(self.state ~= STATE_CLOSED, "unable to get subject on closed session")
   return self.data[self.data_index][3]
+end
+
+
+---
+-- Set session sid.
+--
+-- The session id given by an identity provider for the current audience, such
+-- as the `sid` claim of OpenID Connect or the `SessionIndex` of SAML. It is not
+-- the id of this session, which is the `id` property of
+-- @{instance:get_property|session:get_property}.
+--
+-- @function instance:set_sid
+-- @tparam string|nil sid identity provider session id (`nil` removes it)
+--
+-- @usage
+-- local session = require("resty.session").new()
+-- session:set_sid(id_token.sid)
+function metatable:set_sid(sid)
+  assert(self.state ~= STATE_CLOSED, "unable to set sid on closed session")
+  assert(sid == nil or type(sid) == "string", "invalid sid")
+  local entry = self.data[self.data_index]
+  if entry[4] ~= sid then
+    entry[4] = sid
+    entry[6] = nil -- a new login
+  end
+end
+
+
+---
+-- Get session sid.
+--
+-- @function instance:get_sid
+-- @treturn string|nil identity provider session id
+--
+-- @usage
+-- local session, err, exists = require("resty.session").open()
+-- if exists then
+--   local sid = session:get_sid()
+-- end
+function metatable:get_sid()
+  assert(self.state ~= STATE_CLOSED, "unable to get sid on closed session")
+  return self.data[self.data_index][4]
+end
+
+
+---
+-- Set session issuer.
+--
+-- The issuer that authenticated the subject of the current audience, such as
+-- the `iss` claim of OpenID Connect. Subjects and sids are unique only within
+-- their issuer, so set it when the sessions can be authenticated by more than
+-- one issuer.
+--
+-- @function instance:set_issuer
+-- @tparam string|nil issuer issuer (`nil` removes it)
+--
+-- @usage
+-- local session = require("resty.session").new()
+-- session:set_issuer(id_token.iss)
+function metatable:set_issuer(issuer)
+  assert(self.state ~= STATE_CLOSED, "unable to set issuer on closed session")
+  assert(issuer == nil or type(issuer) == "string", "invalid issuer")
+  local entry = self.data[self.data_index]
+  if entry[5] ~= issuer then
+    entry[5] = issuer
+    entry[6] = nil -- a new login
+  end
+end
+
+
+---
+-- Get session issuer.
+--
+-- @function instance:get_issuer
+-- @treturn string|nil issuer
+--
+-- @usage
+-- local session, err, exists = require("resty.session").open()
+-- if exists then
+--   local issuer = session:get_issuer()
+-- end
+function metatable:get_issuer()
+  assert(self.state ~= STATE_CLOSED, "unable to get issuer on closed session")
+  return self.data[self.data_index][5]
 end
 
 
@@ -2745,7 +3166,13 @@ function metatable:save()
     return nil, STALE_ERROR
   end
 
-  local ok, err, stale = save(self)
+  local ok, err = drop_revoked_audiences(self)
+  if not ok then
+    return nil, err
+  end
+
+  local stale
+  ok, err, stale = save(self)
   if not ok then
     if stale then
       self.state = STATE_STALE
@@ -2939,6 +3366,11 @@ function metatable:logout()
 
   remove(data, data_index)
 
+  -- the logged out audience was removed, so point to an audience that remains
+  if data_index > #data then
+    self.data_index = #data
+  end
+
   local ok, err, stale = save(self, STATE_CLOSED)
   if not ok then
     if stale then
@@ -2952,9 +3384,21 @@ function metatable:logout()
     if not self.remember_meta then
       open(self, true, true)
     end
-    local ok, err, stale = save(self, nil, true)
-    if not ok and not stale then
-      log(WARN, "[session] ", err)
+
+    -- the remember cookie is written without the audience, but a logout does
+    -- not create a remember cookie
+    local remember_meta = self.remember_meta
+    if remember_meta and remember_meta.creation_time then
+      local ok, err = save(self, nil, true)
+      if not ok then
+        -- otherwise a restore from the remember cookie would bring back the
+        -- audience, so the session is not remembered anymore
+        log(WARN, "[session] ", err, ", clearing the remember cookie")
+        ok, err = destroy(self, true)
+        if not ok then
+          log(WARN, "[session] ", err)
+        end
+      end
     end
   end
 
@@ -3156,6 +3600,7 @@ local session = {
 -- @field storage_cache_ttl Worker-local cache TTL for the session data of server-side storage sessions, `0` disables it. Other workers and servers may serve a destroyed session, or old session info, until it passes (defaults to `0`) (in seconds)
 -- @field storage_cache_size Worker-local cache size for the session data of server-side storage sessions, set by the first configuration that enables the cache (defaults to `1024`)
 -- @field exchange_once When set to `true`, a session can be exchanged for a new one (saved) only once: the first save wins, and the old session can only be read until `stale_ttl` passes. Cookie sessions need `revocation`, and custom storages need to implement `add`, otherwise an error is raised (defaults to `false`)
+-- @field revoke Kinds of revocations that the sessions are checked against when they are opened, use `sid` and `subject` (see @{module.revoke|session.revoke}). Each kind costs one storage lookup when a session that has that value is opened (cached like the session data, or for cookie sessions like the revocation records). Cookie sessions need `revocation` (defaults to `nil`)
 -- @field idling_timeout Idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. `900` (defaults to `900`, or 15 minutes) (in seconds)
 -- @field rolling_timeout Rolling timeout specifies how long the session can be used until it needs to be renewed, e.g. `3600` (defaults to `3600`, or an hour) (in seconds)
 -- @field absolute_timeout Absolute timeout limits how long the session can be renewed, until re-authentication is required, e.g. `86400` (defaults to `86400`, or a day) (in seconds)
@@ -3321,6 +3766,20 @@ local function opt(configuration, name, default)
     elseif name == "reuse_detection" then
       assert(type(value) == "boolean", "invalid reuse detection")
 
+    elseif name == "revoke" then
+      if value ~= false then
+        assert(type(value) == "table", "invalid revoke")
+        local kinds
+        for i = 1, #value do
+          local kind = value[i]
+          assert(kind == "sid" or kind == "subject", "invalid revoke")
+          kinds = kinds or {}
+          kinds[kind] = true
+        end
+
+        value = kinds or false
+      end
+
     elseif name == "storage_cache_ttl" then
       assert(type(value) == "number" and value >= 0, "invalid storage cache ttl")
 
@@ -3338,49 +3797,50 @@ end
 
 
 function session.init(configuration)
-  DEFAULT_IKM                        = opt(configuration, "ikm", DEFAULT_IKM)
-                                    or assert(sha256(assert(rand_bytes(KEY_SIZE))))
-  DEFAULT_IKM_FALLBACKS              = opt(configuration, "ikm_fallbacks")
-  DEFAULT_COOKIE_PREFIX              = opt(configuration, "cookie_prefix")
-  DEFAULT_COOKIE_NAME                = opt(configuration, "cookie_name", "session")
-  DEFAULT_COOKIE_PATH                = opt(configuration, "cookie_path", "/")
-  DEFAULT_COOKIE_DOMAIN              = opt(configuration, "cookie_domain")
-  DEFAULT_COOKIE_HTTP_ONLY           = opt(configuration, "cookie_http_only", true)
-  DEFAULT_COOKIE_SECURE              = opt(configuration, "cookie_secure")
-  DEFAULT_COOKIE_PRIORITY            = opt(configuration, "cookie_priority")
-  DEFAULT_COOKIE_SAME_SITE           = opt(configuration, "cookie_same_site", "Lax")
-  DEFAULT_COOKIE_SAME_PARTY          = opt(configuration, "cookie_same_party")
-  DEFAULT_COOKIE_PARTITIONED         = opt(configuration, "cookie_partitioned")
-  DEFAULT_REMEMBER                   = opt(configuration, "remember", false)
-  DEFAULT_REMEMBER_SAFETY            = opt(configuration, "remember_safety", "Medium")
-  DEFAULT_REMEMBER_COOKIE_NAME       = opt(configuration, "remember_cookie_name", "remember")
-  DEFAULT_AUDIENCE                   = opt(configuration, "audience", "default")
-  DEFAULT_SUBJECT                    = opt(configuration, "subject")
-  DEFAULT_ENFORCE_SAME_SUBJECT       = opt(configuration, "enforce_same_subject", false)
-  DEFAULT_STALE_TTL                  = opt(configuration, "stale_ttl", 10)                      -- 10 seconds
-  DEFAULT_IDLING_TIMEOUT             = opt(configuration, "idling_timeout", 900)                -- 15 minutes
-  DEFAULT_ROLLING_TIMEOUT            = opt(configuration, "rolling_timeout", 3600)              --  1 hour
-  DEFAULT_ABSOLUTE_TIMEOUT           = opt(configuration, "absolute_timeout", 86400)            --  1 day
-  DEFAULT_REMEMBER_ROLLING_TIMEOUT   = opt(configuration, "remember_rolling_timeout", 604800)   --  1 week
-  DEFAULT_REMEMBER_ABSOLUTE_TIMEOUT  = opt(configuration, "remember_absolute_timeout", 2592000) -- 30 days
-  DEFAULT_HASH_STORAGE_KEY           = opt(configuration, "hash_storage_key", encode_base64url)
-  DEFAULT_HASH_SUBJECT               = opt(configuration, "hash_subject", encode_base64url)
-  DEFAULT_STORE_METADATA             = opt(configuration, "store_metadata", false)
-  DEFAULT_TOUCH_THRESHOLD            = opt(configuration, "touch_threshold", 60)                --  1 minute
-  DEFAULT_COMPRESSION_THRESHOLD      = opt(configuration, "compression_threshold", 1024)        --  1 kB
-  DEFAULT_FLAGS                      = opt(configuration, "bind", FLAGS_NONE)
-  DEFAULT_REQUEST_HEADERS            = opt(configuration, "request_headers")
-  DEFAULT_RESPONSE_HEADERS           = opt(configuration, "response_headers")
-  DEFAULT_STORAGE                    = opt(configuration, "storage")
-  DEFAULT_REVOCATION                 = opt(configuration, "revocation")
-  DEFAULT_REVOCATION_FAIL_MODE       = opt(configuration, "revocation_fail_mode", "open")
-  DEFAULT_REVOCATION_CACHE_TTL       = opt(configuration, "revocation_cache_ttl", 5)
-  DEFAULT_REVOCATION_ERROR_CACHE_TTL = opt(configuration, "revocation_error_cache_ttl", 5)
-  DEFAULT_REVOCATION_ID              = configuration and not DEFAULT_STORAGE and utils.get_revocation_id(configuration.revocation, configuration) or nil
-  DEFAULT_EXCHANGE_ONCE              = opt(configuration, "exchange_once", false)
-  DEFAULT_REUSE_DETECTION            = opt(configuration, "reuse_detection", false)
-  DEFAULT_STORAGE_CACHE_TTL          = opt(configuration, "storage_cache_ttl", 0)
-  DEFAULT_STORAGE_CACHE_SIZE         = opt(configuration, "storage_cache_size", 1024)
+  DEFAULTS.ikm                        = opt(configuration, "ikm", DEFAULTS.ikm)
+                                      or assert(sha256(assert(rand_bytes(KEY_SIZE))))
+  DEFAULTS.ikm_fallbacks              = opt(configuration, "ikm_fallbacks")
+  DEFAULTS.cookie_prefix              = opt(configuration, "cookie_prefix")
+  DEFAULTS.cookie_name                = opt(configuration, "cookie_name", "session")
+  DEFAULTS.cookie_path                = opt(configuration, "cookie_path", "/")
+  DEFAULTS.cookie_domain              = opt(configuration, "cookie_domain")
+  DEFAULTS.cookie_http_only           = opt(configuration, "cookie_http_only", true)
+  DEFAULTS.cookie_secure              = opt(configuration, "cookie_secure")
+  DEFAULTS.cookie_priority            = opt(configuration, "cookie_priority")
+  DEFAULTS.cookie_same_site           = opt(configuration, "cookie_same_site", "Lax")
+  DEFAULTS.cookie_same_party          = opt(configuration, "cookie_same_party")
+  DEFAULTS.cookie_partitioned         = opt(configuration, "cookie_partitioned")
+  DEFAULTS.remember                   = opt(configuration, "remember", false)
+  DEFAULTS.remember_safety            = opt(configuration, "remember_safety", "Medium")
+  DEFAULTS.remember_cookie_name       = opt(configuration, "remember_cookie_name", "remember")
+  DEFAULTS.audience                   = opt(configuration, "audience", "default")
+  DEFAULTS.subject                    = opt(configuration, "subject")
+  DEFAULTS.enforce_same_subject       = opt(configuration, "enforce_same_subject", false)
+  DEFAULTS.stale_ttl                  = opt(configuration, "stale_ttl", 10)                      -- 10 seconds
+  DEFAULTS.idling_timeout             = opt(configuration, "idling_timeout", 900)                -- 15 minutes
+  DEFAULTS.rolling_timeout            = opt(configuration, "rolling_timeout", 3600)              --  1 hour
+  DEFAULTS.absolute_timeout           = opt(configuration, "absolute_timeout", 86400)            --  1 day
+  DEFAULTS.remember_rolling_timeout   = opt(configuration, "remember_rolling_timeout", 604800)   --  1 week
+  DEFAULTS.remember_absolute_timeout  = opt(configuration, "remember_absolute_timeout", 2592000) -- 30 days
+  DEFAULTS.hash_storage_key           = opt(configuration, "hash_storage_key", encode_base64url)
+  DEFAULTS.hash_subject               = opt(configuration, "hash_subject", encode_base64url)
+  DEFAULTS.store_metadata             = opt(configuration, "store_metadata", false)
+  DEFAULTS.touch_threshold            = opt(configuration, "touch_threshold", 60)                --  1 minute
+  DEFAULTS.compression_threshold      = opt(configuration, "compression_threshold", 1024)        --  1 kB
+  DEFAULTS.flags                      = opt(configuration, "bind", FLAGS_NONE)
+  DEFAULTS.request_headers            = opt(configuration, "request_headers")
+  DEFAULTS.response_headers           = opt(configuration, "response_headers")
+  DEFAULTS.storage                    = opt(configuration, "storage")
+  DEFAULTS.revocation                 = opt(configuration, "revocation")
+  DEFAULTS.revocation_fail_mode       = opt(configuration, "revocation_fail_mode", "open")
+  DEFAULTS.revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl", 5)
+  DEFAULTS.revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", 5)
+  DEFAULTS.revocation_id              = configuration and not DEFAULTS.storage and utils.get_revocation_id(configuration.revocation, configuration) or nil
+  DEFAULTS.exchange_once              = opt(configuration, "exchange_once", false)
+  DEFAULTS.reuse_detection            = opt(configuration, "reuse_detection", false)
+  DEFAULTS.revoke                     = opt(configuration, "revoke", false)
+  DEFAULTS.storage_cache_ttl          = opt(configuration, "storage_cache_ttl", 0)
+  DEFAULTS.storage_cache_size         = opt(configuration, "storage_cache_size", 1024)
 end
 
 
@@ -3405,47 +3865,48 @@ end
 --   audience = "my-application",
 -- })
 function session.new(configuration)
-  local ikm                        = opt(configuration, "ikm",                        DEFAULT_IKM)
-  local ikm_fallbacks              = opt(configuration, "ikm_fallbacks",              DEFAULT_IKM_FALLBACKS)
-  local cookie_prefix              = opt(configuration, "cookie_prefix",              DEFAULT_COOKIE_PREFIX)
-  local cookie_name                = opt(configuration, "cookie_name",                DEFAULT_COOKIE_NAME)
-  local cookie_path                = opt(configuration, "cookie_path",                DEFAULT_COOKIE_PATH)
-  local cookie_domain              = opt(configuration, "cookie_domain",              DEFAULT_COOKIE_DOMAIN)
-  local cookie_http_only           = opt(configuration, "cookie_http_only",           DEFAULT_COOKIE_HTTP_ONLY)
-  local cookie_secure              = opt(configuration, "cookie_secure",              DEFAULT_COOKIE_SECURE)
-  local cookie_priority            = opt(configuration, "cookie_priority",            DEFAULT_COOKIE_PRIORITY)
-  local cookie_same_site           = opt(configuration, "cookie_same_site",           DEFAULT_COOKIE_SAME_SITE)
-  local cookie_same_party          = opt(configuration, "cookie_same_party",          DEFAULT_COOKIE_SAME_PARTY)
-  local cookie_partitioned         = opt(configuration, "cookie_partitioned",         DEFAULT_COOKIE_PARTITIONED)
-  local remember                   = opt(configuration, "remember",                   DEFAULT_REMEMBER)
-  local remember_safety            = opt(configuration, "remember_safety",            DEFAULT_REMEMBER_SAFETY)
-  local remember_cookie_name       = opt(configuration, "remember_cookie_name",       DEFAULT_REMEMBER_COOKIE_NAME)
-  local audience                   = opt(configuration, "audience",                   DEFAULT_AUDIENCE)
-  local subject                    = opt(configuration, "subject",                    DEFAULT_SUBJECT)
-  local enforce_same_subject       = opt(configuration, "enforce_same_subject",       DEFAULT_ENFORCE_SAME_SUBJECT)
-  local stale_ttl                  = opt(configuration, "stale_ttl",                  DEFAULT_STALE_TTL)
-  local idling_timeout             = opt(configuration, "idling_timeout",             DEFAULT_IDLING_TIMEOUT)
-  local rolling_timeout            = opt(configuration, "rolling_timeout",            DEFAULT_ROLLING_TIMEOUT)
-  local absolute_timeout           = opt(configuration, "absolute_timeout",           DEFAULT_ABSOLUTE_TIMEOUT)
-  local remember_rolling_timeout   = opt(configuration, "remember_rolling_timeout",   DEFAULT_REMEMBER_ROLLING_TIMEOUT)
-  local remember_absolute_timeout  = opt(configuration, "remember_absolute_timeout",  DEFAULT_REMEMBER_ABSOLUTE_TIMEOUT)
-  local hash_storage_key           = opt(configuration, "hash_storage_key",           DEFAULT_HASH_STORAGE_KEY)
-  local hash_subject               = opt(configuration, "hash_subject",               DEFAULT_HASH_SUBJECT)
-  local store_metadata             = opt(configuration, "store_metadata",             DEFAULT_STORE_METADATA)
-  local touch_threshold            = opt(configuration, "touch_threshold",            DEFAULT_TOUCH_THRESHOLD)
-  local compression_threshold      = opt(configuration, "compression_threshold",      DEFAULT_COMPRESSION_THRESHOLD)
-  local flags                      = opt(configuration, "bind",                       DEFAULT_FLAGS)
-  local request_headers            = opt(configuration, "request_headers",            DEFAULT_REQUEST_HEADERS)
-  local response_headers           = opt(configuration, "response_headers",           DEFAULT_RESPONSE_HEADERS)
-  local storage                    = opt(configuration, "storage",                    DEFAULT_STORAGE)
-  local revocation                 = opt(configuration, "revocation",                 DEFAULT_REVOCATION)
-  local revocation_fail_mode       = opt(configuration, "revocation_fail_mode",       DEFAULT_REVOCATION_FAIL_MODE)
-  local revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl",       DEFAULT_REVOCATION_CACHE_TTL)
-  local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULT_REVOCATION_ERROR_CACHE_TTL)
-  local exchange_once              = opt(configuration, "exchange_once",              DEFAULT_EXCHANGE_ONCE)
-  local reuse_detection            = opt(configuration, "reuse_detection",            DEFAULT_REUSE_DETECTION)
-  local storage_cache_ttl          = opt(configuration, "storage_cache_ttl",          DEFAULT_STORAGE_CACHE_TTL)
-  local storage_cache_size         = opt(configuration, "storage_cache_size",         DEFAULT_STORAGE_CACHE_SIZE)
+  local ikm                        = opt(configuration, "ikm",                        DEFAULTS.ikm)
+  local ikm_fallbacks              = opt(configuration, "ikm_fallbacks",              DEFAULTS.ikm_fallbacks)
+  local cookie_prefix              = opt(configuration, "cookie_prefix",              DEFAULTS.cookie_prefix)
+  local cookie_name                = opt(configuration, "cookie_name",                DEFAULTS.cookie_name)
+  local cookie_path                = opt(configuration, "cookie_path",                DEFAULTS.cookie_path)
+  local cookie_domain              = opt(configuration, "cookie_domain",              DEFAULTS.cookie_domain)
+  local cookie_http_only           = opt(configuration, "cookie_http_only",           DEFAULTS.cookie_http_only)
+  local cookie_secure              = opt(configuration, "cookie_secure",              DEFAULTS.cookie_secure)
+  local cookie_priority            = opt(configuration, "cookie_priority",            DEFAULTS.cookie_priority)
+  local cookie_same_site           = opt(configuration, "cookie_same_site",           DEFAULTS.cookie_same_site)
+  local cookie_same_party          = opt(configuration, "cookie_same_party",          DEFAULTS.cookie_same_party)
+  local cookie_partitioned         = opt(configuration, "cookie_partitioned",         DEFAULTS.cookie_partitioned)
+  local remember                   = opt(configuration, "remember",                   DEFAULTS.remember)
+  local remember_safety            = opt(configuration, "remember_safety",            DEFAULTS.remember_safety)
+  local remember_cookie_name       = opt(configuration, "remember_cookie_name",       DEFAULTS.remember_cookie_name)
+  local audience                   = opt(configuration, "audience",                   DEFAULTS.audience)
+  local subject                    = opt(configuration, "subject",                    DEFAULTS.subject)
+  local enforce_same_subject       = opt(configuration, "enforce_same_subject",       DEFAULTS.enforce_same_subject)
+  local stale_ttl                  = opt(configuration, "stale_ttl",                  DEFAULTS.stale_ttl)
+  local idling_timeout             = opt(configuration, "idling_timeout",             DEFAULTS.idling_timeout)
+  local rolling_timeout            = opt(configuration, "rolling_timeout",            DEFAULTS.rolling_timeout)
+  local absolute_timeout           = opt(configuration, "absolute_timeout",           DEFAULTS.absolute_timeout)
+  local remember_rolling_timeout   = opt(configuration, "remember_rolling_timeout",   DEFAULTS.remember_rolling_timeout)
+  local remember_absolute_timeout  = opt(configuration, "remember_absolute_timeout",  DEFAULTS.remember_absolute_timeout)
+  local hash_storage_key           = opt(configuration, "hash_storage_key",           DEFAULTS.hash_storage_key)
+  local hash_subject               = opt(configuration, "hash_subject",               DEFAULTS.hash_subject)
+  local store_metadata             = opt(configuration, "store_metadata",             DEFAULTS.store_metadata)
+  local touch_threshold            = opt(configuration, "touch_threshold",            DEFAULTS.touch_threshold)
+  local compression_threshold      = opt(configuration, "compression_threshold",      DEFAULTS.compression_threshold)
+  local flags                      = opt(configuration, "bind",                       DEFAULTS.flags)
+  local request_headers            = opt(configuration, "request_headers",            DEFAULTS.request_headers)
+  local response_headers           = opt(configuration, "response_headers",           DEFAULTS.response_headers)
+  local storage                    = opt(configuration, "storage",                    DEFAULTS.storage)
+  local revocation                 = opt(configuration, "revocation",                 DEFAULTS.revocation)
+  local revocation_fail_mode       = opt(configuration, "revocation_fail_mode",       DEFAULTS.revocation_fail_mode)
+  local revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl",       DEFAULTS.revocation_cache_ttl)
+  local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULTS.revocation_error_cache_ttl)
+  local exchange_once              = opt(configuration, "exchange_once",              DEFAULTS.exchange_once)
+  local reuse_detection            = opt(configuration, "reuse_detection",            DEFAULTS.reuse_detection)
+  local revoke_kinds               = opt(configuration, "revoke",                     DEFAULTS.revoke)
+  local storage_cache_ttl          = opt(configuration, "storage_cache_ttl",          DEFAULTS.storage_cache_ttl)
+  local storage_cache_size         = opt(configuration, "storage_cache_size",         DEFAULTS.storage_cache_size)
 
   if storage then
     revocation = nil
@@ -3468,6 +3929,10 @@ function session.new(configuration)
     end
   end
 
+  if revoke_kinds and not storage then
+    assert(revocation, "revoke requires a session storage or a session revocation storage")
+  end
+
   if reuse_detection then
     assert(exchange_once, "reuse_detection requires exchange_once")
   end
@@ -3476,7 +3941,7 @@ function session.new(configuration)
   if revocation then
     local configured = configuration and configuration.revocation
     if configured == nil then
-      revocation_id = DEFAULT_REVOCATION_ID
+      revocation_id = DEFAULTS.revocation_id
 
     else
       revocation_id = utils.get_revocation_id(configured, configuration)
@@ -3566,6 +4031,7 @@ function session.new(configuration)
     revocation_id              = revocation_id,
     exchange_once              = exchange_once,
     reuse_detection            = reuse_detection,
+    revoke_kinds               = revoke_kinds,
     storage_cache_ttl          = storage_cache_ttl,
     ikm                        = ikm,
     ikm_fallbacks              = ikm_fallbacks,
@@ -3738,6 +4204,55 @@ function session.destroy(configuration)
   end
 
   return true, nil, true, true
+end
+
+
+---
+-- Revoke sessions.
+--
+-- Revokes the sessions of a sid (see @{instance:set_sid|session:set_sid}) or of
+-- a subject (see @{instance:set_subject|session:set_subject}) that were
+-- authenticated at or before now, without a session cookie, e.g. on an OpenID
+-- Connect back-channel logout. A revoked session is not opened anymore, and the
+-- audiences of a session that are not revoked stay logged in. The kind must be
+-- enabled with the `revoke` @{configuration}, and the issuer must be the one that
+-- the sessions have (see @{instance:set_issuer|session:set_issuer}).
+--
+-- The revocation is kept for `ttl` seconds, which defaults to the longer of
+-- `absolute_timeout` and `remember_absolute_timeout`, plus `stale_ttl`. It must
+-- be given when either of the absolute timeouts is `0`.
+--
+-- @function module.revoke
+-- @tparam table options `sid` or `subject`, and optionally `issuer` and `ttl`
+-- @tparam[opt] table configuration session @{configuration} overrides
+-- @treturn true|nil ok
+-- @treturn string error message
+--
+-- @usage
+-- local ok, err = require("resty.session").revoke({
+--   issuer = logout_token.iss,
+--   sid = logout_token.sid,
+-- })
+function session.revoke(options, configuration)
+  assert(type(options) == "table", "invalid revoke options")
+  local sid = options.sid
+  local subject = options.subject
+  local issuer = options.issuer
+  local ttl = options.ttl
+  assert(sid == nil or (type(sid) == "string" and sid ~= ""), "invalid sid")
+  assert(subject == nil or (type(subject) == "string" and subject ~= ""), "invalid subject")
+  assert((sid == nil) ~= (subject == nil), "revoke requires either a sid or a subject")
+  assert(issuer == nil or type(issuer) == "string", "invalid issuer")
+  assert(ttl == nil or (type(ttl) == "number" and ttl > 0), "invalid revoke ttl")
+  -- the marks apply to every audience
+  assert(options.audience == nil, "revoke does not support audience")
+
+  local self = session.new(configuration)
+  if sid then
+    return write_revocation_mark(self, "sid", issuer, sid, ttl)
+  end
+
+  return write_revocation_mark(self, "subject", issuer, subject, ttl)
 end
 
 
