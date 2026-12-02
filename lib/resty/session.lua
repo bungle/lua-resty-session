@@ -112,46 +112,8 @@ local FLAG_BIND_SCHEME     = 0x0200 -- 0000 0010 0000 0000
 local FLAG_BIND_USER_AGENT = 0x0400 -- 0000 0100 0000 0000
 
 
-local DEFAULT_IKM
-local DEFAULT_IKM_FALLBACKS
-local DEFAULT_COOKIE_PREFIX
-local DEFAULT_COOKIE_NAME
-local DEFAULT_COOKIE_PATH
-local DEFAULT_COOKIE_DOMAIN
-local DEFAULT_COOKIE_HTTP_ONLY
-local DEFAULT_COOKIE_SECURE
-local DEFAULT_COOKIE_PRIORITY
-local DEFAULT_COOKIE_SAME_SITE
-local DEFAULT_COOKIE_SAME_PARTY
-local DEFAULT_COOKIE_PARTITIONED
-local DEFAULT_REMEMBER
-local DEFAULT_REMEMBER_SAFETY
-local DEFAULT_REMEMBER_COOKIE_NAME
-local DEFAULT_AUDIENCE
-local DEFAULT_SUBJECT
-local DEFAULT_ENFORCE_SAME_SUBJECT
-local DEFAULT_STALE_TTL
-local DEFAULT_IDLING_TIMEOUT
-local DEFAULT_ROLLING_TIMEOUT
-local DEFAULT_ABSOLUTE_TIMEOUT
-local DEFAULT_REMEMBER_ROLLING_TIMEOUT
-local DEFAULT_REMEMBER_ABSOLUTE_TIMEOUT
-local DEFAULT_HASH_STORAGE_KEY
-local DEFAULT_HASH_SUBJECT
-local DEFAULT_STORE_METADATA
-local DEFAULT_TOUCH_THRESHOLD
-local DEFAULT_COMPRESSION_THRESHOLD
-local DEFAULT_FLAGS
-local DEFAULT_REQUEST_HEADERS
-local DEFAULT_RESPONSE_HEADERS
-local DEFAULT_STORAGE
-local DEFAULT_REVOCATION
-local DEFAULT_REVOCATION_FAIL_MODE
-local DEFAULT_REVOCATION_CACHE_TTL
-local DEFAULT_REVOCATION_ERROR_CACHE_TTL
-local DEFAULT_STORAGE_CACHE_TTL
-local DEFAULT_STORAGE_CACHE_SIZE
-local DEFAULT_EXCHANGE_ONCE
+-- the defaults set with session.init
+local DEFAULTS = {}
 
 
 local DUMMY_META = {}
@@ -3405,47 +3367,47 @@ end
 
 
 function session.init(configuration)
-  DEFAULT_IKM                        = opt(configuration, "ikm", DEFAULT_IKM)
-                                    or assert(sha256(assert(rand_bytes(KEY_SIZE))))
-  DEFAULT_IKM_FALLBACKS              = opt(configuration, "ikm_fallbacks")
-  DEFAULT_COOKIE_PREFIX              = opt(configuration, "cookie_prefix")
-  DEFAULT_COOKIE_NAME                = opt(configuration, "cookie_name", "session")
-  DEFAULT_COOKIE_PATH                = opt(configuration, "cookie_path", "/")
-  DEFAULT_COOKIE_DOMAIN              = opt(configuration, "cookie_domain")
-  DEFAULT_COOKIE_HTTP_ONLY           = opt(configuration, "cookie_http_only", true)
-  DEFAULT_COOKIE_SECURE              = opt(configuration, "cookie_secure")
-  DEFAULT_COOKIE_PRIORITY            = opt(configuration, "cookie_priority")
-  DEFAULT_COOKIE_SAME_SITE           = opt(configuration, "cookie_same_site", "Lax")
-  DEFAULT_COOKIE_SAME_PARTY          = opt(configuration, "cookie_same_party")
-  DEFAULT_COOKIE_PARTITIONED         = opt(configuration, "cookie_partitioned")
-  DEFAULT_REMEMBER                   = opt(configuration, "remember", false)
-  DEFAULT_REMEMBER_SAFETY            = opt(configuration, "remember_safety", "Medium")
-  DEFAULT_REMEMBER_COOKIE_NAME       = opt(configuration, "remember_cookie_name", "remember")
-  DEFAULT_AUDIENCE                   = opt(configuration, "audience", "default")
-  DEFAULT_SUBJECT                    = opt(configuration, "subject")
-  DEFAULT_ENFORCE_SAME_SUBJECT       = opt(configuration, "enforce_same_subject", false)
-  DEFAULT_STALE_TTL                  = opt(configuration, "stale_ttl", 10)                      -- 10 seconds
-  DEFAULT_IDLING_TIMEOUT             = opt(configuration, "idling_timeout", 900)                -- 15 minutes
-  DEFAULT_ROLLING_TIMEOUT            = opt(configuration, "rolling_timeout", 3600)              --  1 hour
-  DEFAULT_ABSOLUTE_TIMEOUT           = opt(configuration, "absolute_timeout", 86400)            --  1 day
-  DEFAULT_REMEMBER_ROLLING_TIMEOUT   = opt(configuration, "remember_rolling_timeout", 604800)   --  1 week
-  DEFAULT_REMEMBER_ABSOLUTE_TIMEOUT  = opt(configuration, "remember_absolute_timeout", 2592000) -- 30 days
-  DEFAULT_HASH_STORAGE_KEY           = opt(configuration, "hash_storage_key", encode_base64url)
-  DEFAULT_HASH_SUBJECT               = opt(configuration, "hash_subject", encode_base64url)
-  DEFAULT_STORE_METADATA             = opt(configuration, "store_metadata", false)
-  DEFAULT_TOUCH_THRESHOLD            = opt(configuration, "touch_threshold", 60)                --  1 minute
-  DEFAULT_COMPRESSION_THRESHOLD      = opt(configuration, "compression_threshold", 1024)        --  1 kB
-  DEFAULT_FLAGS                      = opt(configuration, "bind", FLAGS_NONE)
-  DEFAULT_REQUEST_HEADERS            = opt(configuration, "request_headers")
-  DEFAULT_RESPONSE_HEADERS           = opt(configuration, "response_headers")
-  DEFAULT_STORAGE                    = opt(configuration, "storage")
-  DEFAULT_REVOCATION                 = opt(configuration, "revocation")
-  DEFAULT_REVOCATION_FAIL_MODE       = opt(configuration, "revocation_fail_mode", "open")
-  DEFAULT_REVOCATION_CACHE_TTL       = opt(configuration, "revocation_cache_ttl", 5)
-  DEFAULT_REVOCATION_ERROR_CACHE_TTL = opt(configuration, "revocation_error_cache_ttl", 5)
-  DEFAULT_EXCHANGE_ONCE              = opt(configuration, "exchange_once", false)
-  DEFAULT_STORAGE_CACHE_TTL          = opt(configuration, "storage_cache_ttl", 0)
-  DEFAULT_STORAGE_CACHE_SIZE         = opt(configuration, "storage_cache_size", 1024)
+  DEFAULTS.ikm                        = opt(configuration, "ikm", DEFAULTS.ikm)
+                                      or assert(sha256(assert(rand_bytes(KEY_SIZE))))
+  DEFAULTS.ikm_fallbacks              = opt(configuration, "ikm_fallbacks")
+  DEFAULTS.cookie_prefix              = opt(configuration, "cookie_prefix")
+  DEFAULTS.cookie_name                = opt(configuration, "cookie_name", "session")
+  DEFAULTS.cookie_path                = opt(configuration, "cookie_path", "/")
+  DEFAULTS.cookie_domain              = opt(configuration, "cookie_domain")
+  DEFAULTS.cookie_http_only           = opt(configuration, "cookie_http_only", true)
+  DEFAULTS.cookie_secure              = opt(configuration, "cookie_secure")
+  DEFAULTS.cookie_priority            = opt(configuration, "cookie_priority")
+  DEFAULTS.cookie_same_site           = opt(configuration, "cookie_same_site", "Lax")
+  DEFAULTS.cookie_same_party          = opt(configuration, "cookie_same_party")
+  DEFAULTS.cookie_partitioned         = opt(configuration, "cookie_partitioned")
+  DEFAULTS.remember                   = opt(configuration, "remember", false)
+  DEFAULTS.remember_safety            = opt(configuration, "remember_safety", "Medium")
+  DEFAULTS.remember_cookie_name       = opt(configuration, "remember_cookie_name", "remember")
+  DEFAULTS.audience                   = opt(configuration, "audience", "default")
+  DEFAULTS.subject                    = opt(configuration, "subject")
+  DEFAULTS.enforce_same_subject       = opt(configuration, "enforce_same_subject", false)
+  DEFAULTS.stale_ttl                  = opt(configuration, "stale_ttl", 10)                      -- 10 seconds
+  DEFAULTS.idling_timeout             = opt(configuration, "idling_timeout", 900)                -- 15 minutes
+  DEFAULTS.rolling_timeout            = opt(configuration, "rolling_timeout", 3600)              --  1 hour
+  DEFAULTS.absolute_timeout           = opt(configuration, "absolute_timeout", 86400)            --  1 day
+  DEFAULTS.remember_rolling_timeout   = opt(configuration, "remember_rolling_timeout", 604800)   --  1 week
+  DEFAULTS.remember_absolute_timeout  = opt(configuration, "remember_absolute_timeout", 2592000) -- 30 days
+  DEFAULTS.hash_storage_key           = opt(configuration, "hash_storage_key", encode_base64url)
+  DEFAULTS.hash_subject               = opt(configuration, "hash_subject", encode_base64url)
+  DEFAULTS.store_metadata             = opt(configuration, "store_metadata", false)
+  DEFAULTS.touch_threshold            = opt(configuration, "touch_threshold", 60)                --  1 minute
+  DEFAULTS.compression_threshold      = opt(configuration, "compression_threshold", 1024)        --  1 kB
+  DEFAULTS.flags                      = opt(configuration, "bind", FLAGS_NONE)
+  DEFAULTS.request_headers            = opt(configuration, "request_headers")
+  DEFAULTS.response_headers           = opt(configuration, "response_headers")
+  DEFAULTS.storage                    = opt(configuration, "storage")
+  DEFAULTS.revocation                 = opt(configuration, "revocation")
+  DEFAULTS.revocation_fail_mode       = opt(configuration, "revocation_fail_mode", "open")
+  DEFAULTS.revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl", 5)
+  DEFAULTS.revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", 5)
+  DEFAULTS.exchange_once              = opt(configuration, "exchange_once", false)
+  DEFAULTS.storage_cache_ttl          = opt(configuration, "storage_cache_ttl", 0)
+  DEFAULTS.storage_cache_size         = opt(configuration, "storage_cache_size", 1024)
 end
 
 
@@ -3470,46 +3432,46 @@ end
 --   audience = "my-application",
 -- })
 function session.new(configuration)
-  local ikm                        = opt(configuration, "ikm",                        DEFAULT_IKM)
-  local ikm_fallbacks              = opt(configuration, "ikm_fallbacks",              DEFAULT_IKM_FALLBACKS)
-  local cookie_prefix              = opt(configuration, "cookie_prefix",              DEFAULT_COOKIE_PREFIX)
-  local cookie_name                = opt(configuration, "cookie_name",                DEFAULT_COOKIE_NAME)
-  local cookie_path                = opt(configuration, "cookie_path",                DEFAULT_COOKIE_PATH)
-  local cookie_domain              = opt(configuration, "cookie_domain",              DEFAULT_COOKIE_DOMAIN)
-  local cookie_http_only           = opt(configuration, "cookie_http_only",           DEFAULT_COOKIE_HTTP_ONLY)
-  local cookie_secure              = opt(configuration, "cookie_secure",              DEFAULT_COOKIE_SECURE)
-  local cookie_priority            = opt(configuration, "cookie_priority",            DEFAULT_COOKIE_PRIORITY)
-  local cookie_same_site           = opt(configuration, "cookie_same_site",           DEFAULT_COOKIE_SAME_SITE)
-  local cookie_same_party          = opt(configuration, "cookie_same_party",          DEFAULT_COOKIE_SAME_PARTY)
-  local cookie_partitioned         = opt(configuration, "cookie_partitioned",         DEFAULT_COOKIE_PARTITIONED)
-  local remember                   = opt(configuration, "remember",                   DEFAULT_REMEMBER)
-  local remember_safety            = opt(configuration, "remember_safety",            DEFAULT_REMEMBER_SAFETY)
-  local remember_cookie_name       = opt(configuration, "remember_cookie_name",       DEFAULT_REMEMBER_COOKIE_NAME)
-  local audience                   = opt(configuration, "audience",                   DEFAULT_AUDIENCE)
-  local subject                    = opt(configuration, "subject",                    DEFAULT_SUBJECT)
-  local enforce_same_subject       = opt(configuration, "enforce_same_subject",       DEFAULT_ENFORCE_SAME_SUBJECT)
-  local stale_ttl                  = opt(configuration, "stale_ttl",                  DEFAULT_STALE_TTL)
-  local idling_timeout             = opt(configuration, "idling_timeout",             DEFAULT_IDLING_TIMEOUT)
-  local rolling_timeout            = opt(configuration, "rolling_timeout",            DEFAULT_ROLLING_TIMEOUT)
-  local absolute_timeout           = opt(configuration, "absolute_timeout",           DEFAULT_ABSOLUTE_TIMEOUT)
-  local remember_rolling_timeout   = opt(configuration, "remember_rolling_timeout",   DEFAULT_REMEMBER_ROLLING_TIMEOUT)
-  local remember_absolute_timeout  = opt(configuration, "remember_absolute_timeout",  DEFAULT_REMEMBER_ABSOLUTE_TIMEOUT)
-  local hash_storage_key           = opt(configuration, "hash_storage_key",           DEFAULT_HASH_STORAGE_KEY)
-  local hash_subject               = opt(configuration, "hash_subject",               DEFAULT_HASH_SUBJECT)
-  local store_metadata             = opt(configuration, "store_metadata",             DEFAULT_STORE_METADATA)
-  local touch_threshold            = opt(configuration, "touch_threshold",            DEFAULT_TOUCH_THRESHOLD)
-  local compression_threshold      = opt(configuration, "compression_threshold",      DEFAULT_COMPRESSION_THRESHOLD)
-  local flags                      = opt(configuration, "bind",                       DEFAULT_FLAGS)
-  local request_headers            = opt(configuration, "request_headers",            DEFAULT_REQUEST_HEADERS)
-  local response_headers           = opt(configuration, "response_headers",           DEFAULT_RESPONSE_HEADERS)
-  local storage                    = opt(configuration, "storage",                    DEFAULT_STORAGE)
-  local revocation                 = opt(configuration, "revocation",                 DEFAULT_REVOCATION)
-  local revocation_fail_mode       = opt(configuration, "revocation_fail_mode",       DEFAULT_REVOCATION_FAIL_MODE)
-  local revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl",       DEFAULT_REVOCATION_CACHE_TTL)
-  local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULT_REVOCATION_ERROR_CACHE_TTL)
-  local exchange_once              = opt(configuration, "exchange_once",              DEFAULT_EXCHANGE_ONCE)
-  local storage_cache_ttl          = opt(configuration, "storage_cache_ttl",          DEFAULT_STORAGE_CACHE_TTL)
-  local storage_cache_size         = opt(configuration, "storage_cache_size",         DEFAULT_STORAGE_CACHE_SIZE)
+  local ikm                        = opt(configuration, "ikm",                        DEFAULTS.ikm)
+  local ikm_fallbacks              = opt(configuration, "ikm_fallbacks",              DEFAULTS.ikm_fallbacks)
+  local cookie_prefix              = opt(configuration, "cookie_prefix",              DEFAULTS.cookie_prefix)
+  local cookie_name                = opt(configuration, "cookie_name",                DEFAULTS.cookie_name)
+  local cookie_path                = opt(configuration, "cookie_path",                DEFAULTS.cookie_path)
+  local cookie_domain              = opt(configuration, "cookie_domain",              DEFAULTS.cookie_domain)
+  local cookie_http_only           = opt(configuration, "cookie_http_only",           DEFAULTS.cookie_http_only)
+  local cookie_secure              = opt(configuration, "cookie_secure",              DEFAULTS.cookie_secure)
+  local cookie_priority            = opt(configuration, "cookie_priority",            DEFAULTS.cookie_priority)
+  local cookie_same_site           = opt(configuration, "cookie_same_site",           DEFAULTS.cookie_same_site)
+  local cookie_same_party          = opt(configuration, "cookie_same_party",          DEFAULTS.cookie_same_party)
+  local cookie_partitioned         = opt(configuration, "cookie_partitioned",         DEFAULTS.cookie_partitioned)
+  local remember                   = opt(configuration, "remember",                   DEFAULTS.remember)
+  local remember_safety            = opt(configuration, "remember_safety",            DEFAULTS.remember_safety)
+  local remember_cookie_name       = opt(configuration, "remember_cookie_name",       DEFAULTS.remember_cookie_name)
+  local audience                   = opt(configuration, "audience",                   DEFAULTS.audience)
+  local subject                    = opt(configuration, "subject",                    DEFAULTS.subject)
+  local enforce_same_subject       = opt(configuration, "enforce_same_subject",       DEFAULTS.enforce_same_subject)
+  local stale_ttl                  = opt(configuration, "stale_ttl",                  DEFAULTS.stale_ttl)
+  local idling_timeout             = opt(configuration, "idling_timeout",             DEFAULTS.idling_timeout)
+  local rolling_timeout            = opt(configuration, "rolling_timeout",            DEFAULTS.rolling_timeout)
+  local absolute_timeout           = opt(configuration, "absolute_timeout",           DEFAULTS.absolute_timeout)
+  local remember_rolling_timeout   = opt(configuration, "remember_rolling_timeout",   DEFAULTS.remember_rolling_timeout)
+  local remember_absolute_timeout  = opt(configuration, "remember_absolute_timeout",  DEFAULTS.remember_absolute_timeout)
+  local hash_storage_key           = opt(configuration, "hash_storage_key",           DEFAULTS.hash_storage_key)
+  local hash_subject               = opt(configuration, "hash_subject",               DEFAULTS.hash_subject)
+  local store_metadata             = opt(configuration, "store_metadata",             DEFAULTS.store_metadata)
+  local touch_threshold            = opt(configuration, "touch_threshold",            DEFAULTS.touch_threshold)
+  local compression_threshold      = opt(configuration, "compression_threshold",      DEFAULTS.compression_threshold)
+  local flags                      = opt(configuration, "bind",                       DEFAULTS.flags)
+  local request_headers            = opt(configuration, "request_headers",            DEFAULTS.request_headers)
+  local response_headers           = opt(configuration, "response_headers",           DEFAULTS.response_headers)
+  local storage                    = opt(configuration, "storage",                    DEFAULTS.storage)
+  local revocation                 = opt(configuration, "revocation",                 DEFAULTS.revocation)
+  local revocation_fail_mode       = opt(configuration, "revocation_fail_mode",       DEFAULTS.revocation_fail_mode)
+  local revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl",       DEFAULTS.revocation_cache_ttl)
+  local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULTS.revocation_error_cache_ttl)
+  local exchange_once              = opt(configuration, "exchange_once",              DEFAULTS.exchange_once)
+  local storage_cache_ttl          = opt(configuration, "storage_cache_ttl",          DEFAULTS.storage_cache_ttl)
+  local storage_cache_size         = opt(configuration, "storage_cache_size",         DEFAULTS.storage_cache_size)
 
   if storage then
     revocation = nil
