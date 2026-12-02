@@ -498,7 +498,7 @@ describe("Session", function()
     end)
   end)
 
-  describe("session sid", function()
+  describe("session sid and issuer", function()
     local cookie_name = "sid_cookie"
     local remember_cookie_name = "sid_remember_cookie"
 
@@ -527,14 +527,17 @@ describe("Session", function()
           })
         end)
 
-        it("is kept for each audience", function()
+        it("are kept for each audience", function()
           local headers = {}
           session.__set_ngx_header(headers)
           local s = session.new({ audience = "a1" })
           assert.is_nil(s:get_sid())
+          assert.is_nil(s:get_issuer())
           s:set_subject("john")
           s:set_sid("op-sid")
+          s:set_issuer("https://op.example")
           assert.equals("op-sid", s:get_sid())
+          assert.equals("https://op.example", s:get_issuer())
           assert(s:save())
 
           local s2, headers2 = reopen(headers, "a2")
@@ -542,22 +545,43 @@ describe("Session", function()
           assert.is_nil(ok)
           assert.equals("missing session audience", err)
           assert.is_nil(s2:get_sid())
+          assert.is_nil(s2:get_issuer())
           assert(s2:save())
 
           local s3 = reopen(headers2, "a1")
           assert(s3:open())
           assert.equals("john", s3:get_subject())
           assert.equals("op-sid", s3:get_sid())
+          assert.equals("https://op.example", s3:get_issuer())
           s3:set_sid(nil)
+          s3:set_issuer(nil)
           assert.is_nil(s3:get_sid())
+          assert.is_nil(s3:get_issuer())
 
           local s4 = reopen(headers2, "a2")
           assert(s4:open())
           assert.is_nil(s4:get_subject())
           assert.is_nil(s4:get_sid())
+          assert.is_nil(s4:get_issuer())
         end)
 
-        it("is kept without a subject", function()
+        it("keeps an issuer without a subject or a sid", function()
+          local headers = {}
+          session.__set_ngx_header(headers)
+          local s = session.new()
+          s:set_issuer("https://op.example")
+          assert(s:save())
+
+          s = reopen(headers)
+          assert(s:open())
+          -- not false, nor a JSON null
+          assert.is_nil(s:get_subject())
+          assert.is_nil(s:get_sid())
+          assert.equals("https://op.example", s:get_issuer())
+          assert(s:save())
+        end)
+
+        it("keeps a sid without a subject", function()
           local headers = {}
           session.__set_ngx_header(headers)
           local s = session.new()
@@ -572,12 +596,13 @@ describe("Session", function()
           assert(s:save())
         end)
 
-        it("is restored from the remember cookie", function()
+        it("are restored from the remember cookie", function()
           local headers = {}
           session.__set_ngx_header(headers)
           local s = session.new({ remember = true })
           s:set_subject("john")
           s:set_sid("op-sid")
+          s:set_issuer("https://op.example")
           assert(s:save())
 
           s = reopen(headers, nil, true)
@@ -585,13 +610,15 @@ describe("Session", function()
           assert.is_true(s:is_existing())
           assert.equals("john", s:get_subject())
           assert.equals("op-sid", s:get_sid())
+          assert.equals("https://op.example", s:get_issuer())
         end)
       end)
     end
 
-    it("must be a string", function()
+    it("must be strings", function()
       local s = session.new()
       assert.has_error(function() s:set_sid(1) end, "invalid sid")
+      assert.has_error(function() s:set_issuer(1) end, "invalid issuer")
     end)
 
     it("cannot be used on a closed session", function()
@@ -599,6 +626,8 @@ describe("Session", function()
       s:close()
       assert.has_error(function() s:set_sid("op-sid") end, "unable to set sid on closed session")
       assert.has_error(function() s:get_sid() end, "unable to get sid on closed session")
+      assert.has_error(function() s:set_issuer("https://op.example") end, "unable to set issuer on closed session")
+      assert.has_error(function() s:get_issuer() end, "unable to get issuer on closed session")
     end)
   end)
 

@@ -924,13 +924,13 @@ end
 --
 -- Encodes and decodes the session data.
 --
--- The entries of the session data are `{ data, audience, subject, sid }`.
+-- The entries of the session data are `{ data, audience, subject, sid, issuer }`.
 -- A missing value before a later one is stored as `false` (instead of a JSON
 -- null), so that older versions, that do not know the later values, read it as
 -- a missing value.
 local encode_data, decode_data do
   local ENTRY_FIRST = 3 -- subject
-  local ENTRY_LAST  = 4 -- sid
+  local ENTRY_LAST  = 5 -- issuer
 
   local function restore_entries(data)
     for i = 1, #data do
@@ -2595,6 +2595,44 @@ end
 function metatable:get_sid()
   assert(self.state ~= STATE_CLOSED, "unable to get sid on closed session")
   return self.data[self.data_index][4]
+end
+
+
+---
+-- Set session issuer.
+--
+-- The issuer that authenticated the subject of the current audience, such as
+-- the `iss` claim of OpenID Connect. Subjects and sids are unique only within
+-- their issuer, so set it when the sessions can be authenticated by more than
+-- one issuer.
+--
+-- @function instance:set_issuer
+-- @tparam string|nil issuer issuer (`nil` removes it)
+--
+-- @usage
+-- local session = require("resty.session").new()
+-- session:set_issuer(id_token.iss)
+function metatable:set_issuer(issuer)
+  assert(self.state ~= STATE_CLOSED, "unable to set issuer on closed session")
+  assert(issuer == nil or type(issuer) == "string", "invalid issuer")
+  self.data[self.data_index][5] = issuer
+end
+
+
+---
+-- Get session issuer.
+--
+-- @function instance:get_issuer
+-- @treturn string|nil issuer
+--
+-- @usage
+-- local session, err, exists = require("resty.session").open()
+-- if exists then
+--   local issuer = session:get_issuer()
+-- end
+function metatable:get_issuer()
+  assert(self.state ~= STATE_CLOSED, "unable to get issuer on closed session")
+  return self.data[self.data_index][5]
 end
 
 
