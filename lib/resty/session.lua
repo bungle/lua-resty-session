@@ -606,67 +606,70 @@ end
 local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl, metadata)
   local storage = self.storage
 
-  -- Follow the chain first, and revoke it from its end back to the session, so
-  -- that a failure part of the way leaves the record of the session in place and
-  -- a retry finds the rest of the chain again.
-  local path = {}
-  local done = false
-  for _ = 1, EXCHANGE_MAX_HOPS do
-    local record_key, err = get_exchange_record_key(self, key)
-    if not record_key then
-      return nil, err
-    end
-
-    -- the end of the chain is claimed first, so it cannot be exchanged anymore
-    local added, err = store:add(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
-    if added == nil then
-      return nil, err
-    end
-
-    if added then
-      if not storage then
-        cache_revoked(self, cookie_name, key)
+  -- Follows the chain of exchanges and returns the sessions that have a successor.
+  -- The end of the chain is claimed on the way, so it cannot be exchanged anymore.
+  local function get_path()
+    local path = {}
+    for _ = 1, EXCHANGE_MAX_HOPS do
+      local record_key, err = get_exchange_record_key(self, key)
+      if not record_key then
+        return nil, err
       end
 
-      done = true
-      break
-    end
-
-    local value, err = store:get(cookie_name, record_key, current_time)
-    if not value then
-      if err then
-        log(WARN, "[session] ", errmsg(err, "unable to read session exchange"))
+      local added, err = store:add(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
+      if added == nil then
+        return nil, err
       end
 
-      done = true
-      break
-    end
+      if added then
+        if not storage then
+          cache_revoked(self, cookie_name, key)
+        end
 
-    local revoked_at, successor = parse_revocation(value)
-    if revoked_at and not successor then
-      -- already revoked
-      if not storage then
-        cache_revoked(self, cookie_name, key)
+        return path
       end
 
-      done = true
-      break
+      local value, err = store:get(cookie_name, record_key, current_time)
+      if not value then
+        if err then
+          log(WARN, "[session] ", errmsg(err, "unable to read session exchange"))
+        end
+
+        return path
+      end
+
+      local revoked_at, successor = parse_revocation(value)
+      if revoked_at and not successor then
+        -- already revoked
+        if not storage then
+          cache_revoked(self, cookie_name, key)
+        end
+
+        return path
+      end
+
+      -- an exchanged session, or an invalid record to replace
+      path[#path + 1] = { key = key, record_key = record_key, successor = successor }
+      if not successor then
+        return path
+      end
+
+      key = successor
     end
 
-    -- an exchanged session, or an invalid record to replace
-    path[#path + 1] = { key = key, record_key = record_key, successor = successor }
-    if not successor then
-      done = true
-      break
-    end
-
-    key = successor
-  end
-
-  if not done then
     log(WARN, "[session] session exchange chain exceeded ", EXCHANGE_MAX_HOPS, " hops")
+
+    return path
   end
 
+  local path, err = get_path()
+  if not path then
+    return nil, err
+  end
+
+  -- Revoke from the end of the chain back to the session, so that a failure part
+  -- of the way leaves the record of the session in place, and a retry finds the
+  -- rest of the chain again.
   for i = #path, 1, -1 do
     local step = path[i]
     if storage and step.successor then
