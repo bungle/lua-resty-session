@@ -301,6 +301,47 @@ describe("Testing utils", function()
     end)
   end)
 
+  describe("get_revocation_id", function()
+    local get_revocation_id = utils.get_revocation_id
+
+    it("has no identity without a storage", function()
+      assert.is_nil(get_revocation_id(nil))
+      assert.is_nil(get_revocation_id(false))
+    end)
+
+    it("identifies a storage by its name when it has no settings", function()
+      assert.equal("redis", get_revocation_id("redis"))
+      assert.equal("redis", get_revocation_id("redis", {}))
+    end)
+
+    it("gives equal settings the same identity, and different settings another", function()
+      local id = get_revocation_id("redis", { redis = { host = "127.0.0.1", port = 6379 } })
+      assert.equal(id, get_revocation_id("redis", { redis = { port = 6379, host = "127.0.0.1" } }))
+      assert.not_equal(id, get_revocation_id("redis", { redis = { host = "127.0.0.1", port = 6380 } }))
+      assert.not_equal(id, get_revocation_id("memcached", { memcached = { host = "127.0.0.1", port = 6379 } }))
+    end)
+
+    it("identifies a storage table by its settings", function()
+      local id = get_revocation_id({ name = "custom", get = function() end })
+      assert.equal(id, get_revocation_id({ name = "custom", get = function() end }))
+      assert.not_equal(id, get_revocation_id({ name = "other", get = function() end }))
+    end)
+
+    it("raises an error for settings that cannot be encoded", function()
+      local settings = {}
+      settings.self = settings
+      assert.has_error(function()
+        get_revocation_id({ name = "custom", settings = settings })
+      end)
+    end)
+  end)
+
+  describe("get_revocation_cache_size", function()
+    it("defaults to 1024 when the nginx variable is not available", function()
+      assert.equal(1024, utils.get_revocation_cache_size("session_revocation_cache_size"))
+    end)
+  end)
+
   describe("load_storage", function()
     -- "dshm" is disabled as it currently cannot be checked by CI
     for _, strategy in ipairs({ "memcached", "mysql", "postgres", "redis" }) do

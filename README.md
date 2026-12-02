@@ -568,9 +568,13 @@ following the exchange records, and the request is rejected with
 
 This closes the stolen cookie case. If someone saves a stolen cookie first, the
 user's cookie becomes stale, and the first time it is presented after
-`stale_ttl`, the sessions of the thief are revoked, without a logout and without
-the user noticing anything but having to log in again. A worker that has cached
-the thief's session accepts it for up to `revocation_cache_ttl` seconds more.
+`stale_ttl`, the sessions of the thief are revoked, without a logout. A worker
+that has cached the thief's session accepts it for up to `revocation_cache_ttl`
+seconds more.
+
+The user cannot tell that anything is wrong. They are logged out and simply log
+in again, so the `"session reused"` error returned by `session:open` is the only
+sign that a cookie was copied. Applications should log it, or raise an alert.
 
 Revoking works from the end of the chain back to the presented session, and the
 record of the presented session is replaced last, so when the revocation store
@@ -584,6 +588,10 @@ Things to be aware of:
   response that never reached the browser, loses the session and has to log in
   again. Use a longer `stale_ttl` for applications that send many requests at the
   same time.
+- A reused remember cookie revokes the remember cookies exchanged from it, but
+  not the session cookies that were restored from them, as a restored session
+  does not link back to the remember cookie it came from. Those stay valid until
+  they time out.
 - It applies to cookie sessions only. Server-side storage sessions are removed
   from the storage `stale_ttl` after they are exchanged, so a reused one cannot
   be opened.

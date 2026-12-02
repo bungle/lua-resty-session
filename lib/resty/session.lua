@@ -599,7 +599,9 @@ end
 --
 -- Marks the session as revoked so that it cannot be exchanged anymore,
 -- and revokes (cookie sessions) or destroys (storage sessions) the sessions
--- that it was exchanged for.
+-- that it was exchanged for. The chain is followed first and revoked from its end
+-- back to the session, so that a failure part of the way leaves the record of the
+-- session in place and a retry finishes the job.
 --
 -- @treturn true|nil ok
 -- @treturn string error message
@@ -815,7 +817,7 @@ local function is_session_revoked(self, sid, cookie_name, skip_cache)
   -- an exchanged session that is presented after its stale ttl is not cached as
   -- revoked, so that every request tries again to revoke the chain, until it is
   local reused = revoked and successor ~= nil
-  if cache_ttl > 0 and not reused then
+  if cache_ttl > 0 and not (reused and self.reuse_detection) then
     revocation_cache_set(self, cookie_name, key, revoked, cache_ttl)
   end
 

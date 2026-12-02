@@ -29,6 +29,19 @@ local function extract_cookie(cookies)
 end
 
 
+local remember_cookie_name = "reuse_remember_cookie"
+
+
+local function extract_remember_cookie(cookies)
+  for _, v in ipairs(cookies) do
+    local m = ngx.re.match(v, remember_cookie_name .. "=([\\w-]+);")
+    if m then
+      return m[1]
+    end
+  end
+end
+
+
 describe("session: reuse detection", function()
   local records
   local fail_sets
@@ -245,6 +258,43 @@ describe("session: reuse detection", function()
     local s = assert(open(rotated))
     assert.equals("value", s:get("key"))
     s:close()
+  end)
+
+  it("revokes the remember cookies exchanged from a reused remember cookie", function()
+    initialize({ remember = true, remember_cookie_name = remember_cookie_name })
+
+    local headers = {}
+    session.__set_ngx_header(headers)
+    local s = session.new()
+    s:set("key", "value")
+    assert(s:save())
+    s:close()
+    local remember_cookie = extract_remember_cookie(headers["Set-Cookie"])
+    assert.is_string(remember_cookie)
+
+    local function restore(cookie)
+      local response_headers = {}
+      session.__set_ngx_header(response_headers)
+      session.__set_ngx_var({
+        ["cookie_" .. remember_cookie_name] = cookie,
+      })
+      local restored = session.new()
+      local ok = restored:open()
+      restored:close()
+      return ok, response_headers
+    end
+
+    -- the first restore exchanges the remember cookie for a new one
+    local ok, response_headers = restore(remember_cookie)
+    assert.is_true(ok)
+    local rotated_remember_cookie = extract_remember_cookie(response_headers["Set-Cookie"])
+    assert.is_string(rotated_remember_cookie)
+
+    pass_stale_ttl()
+
+    -- the old remember cookie is not accepted, and takes the new one with it
+    assert.is_nil(restore(remember_cookie))
+    assert.is_nil(restore(rotated_remember_cookie))
   end)
 
   it("requires exchange once", function()

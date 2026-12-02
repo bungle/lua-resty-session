@@ -350,6 +350,7 @@ function storage.new(configuration)
   return setmetatable({
     prefix = prefix,
     suffix = suffix,
+    -- storages of different zones differ in the identity of a revocation storage
     zone = zone,
     dict = dict,
   }, metatable)

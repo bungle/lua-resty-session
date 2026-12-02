@@ -974,28 +974,59 @@ local get_storage_settings do
 end
 
 
-local get_revocation_cache_size, get_revocation_id
-do
-  -- The caches are per worker, so their sizes come from nginx variables, read once
-  -- when the caches are created (default 1024).
+local get_revocation_cache_size do
+  local DEFAULT_SIZE = 1024
+
+  ---
+  -- Size of a worker-local revocation cache.
+  --
+  -- The caches are per worker, so their sizes are set with nginx variables, which
+  -- are read once when the caches are created. An invalid value is ignored with
+  -- a warning.
+  --
+  -- @function utils.get_revocation_cache_size
+  -- @tparam string name name of the nginx variable
+  -- @treturn number size of the cache, `1024` unless the variable is set
+  --
+  -- @usage
+  -- local size = require("resty.session.utils").get_revocation_cache_size("session_revocation_cache_size")
   get_revocation_cache_size = function(name)
-    local size = 1024
     -- nginx variables are not available in every context, such as timers
     local ok, configured = pcall(function() return ngx.var[name] end)
-    if ok and configured then
-      size = tonumber(configured)
-      if not size or size < 1 or size % 1 ~= 0 then
-        ngx.log(ngx.WARN, "[session] ignoring invalid $", name, ": ", configured)
-        size = 1024
-      end
+    if not ok or not configured then
+      return DEFAULT_SIZE
+    end
+
+    local size = tonumber(configured)
+    if not size or size < 1 or size % 1 ~= 0 then
+      ngx.log(ngx.WARN, "[session] ignoring invalid $", name, ": ", configured)
+      return DEFAULT_SIZE
     end
 
     return size
   end
+end
 
 
+local get_revocation_id do
+  ---
+  -- Identity of a revocation storage.
+  --
   -- A storage is identified by its settings, not by the table holding them, so
-  -- equal settings share cache entries and different settings never do.
+  -- equal settings share cache entries and different settings never do. Raises an
+  -- error when the settings cannot be encoded (see `utils.config_fingerprint`).
+  --
+  -- @function utils.get_revocation_id
+  -- @tparam string|table|nil revocation name of the storage, or a storage table
+  -- @tparam[opt] table configuration session configuration
+  -- @treturn string|nil identity of the storage, `nil` when it is neither
+  --
+  -- @usage
+  -- local id = require("resty.session.utils").get_revocation_id("redis", {
+  --   redis = {
+  --     host = "127.0.0.1",
+  --   }
+  -- })
   get_revocation_id = function(revocation, configuration)
     local name, settings
     if type(revocation) == "string" then
