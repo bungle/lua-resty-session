@@ -2,6 +2,18 @@
 
 All notable changes to `lua-resty-session` will be documented in this file.
 
+## [Unreleased]
+### Added
+- feat(session): `session:set_sid` and `session:get_sid` to keep the session id of an
+  identity provider (e.g. the OpenID Connect `sid` claim) for each audience
+- feat(session): `session:set_issuer` and `session:get_issuer` to keep the issuer for each
+  audience
+- feat(session): `revoke` option and `session.revoke` to revoke sessions by sid or by
+  subject (of an issuer) without the session cookie, e.g. on an OpenID Connect back-channel
+  logout, for server-side storage sessions and for cookie sessions with a revocation storage.
+  Each enabled kind costs one storage lookup when a session that has that value is opened.
+  Servers that are not upgraded yet do not check the revocations.
+
 ## [4.4.0] - 2026-12-01
 ### Added
 - feat(session): `exchange_once` option to save (exchange) a session only once, for
