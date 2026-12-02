@@ -561,6 +561,136 @@ describe("Session", function()
     end)
   end
 
+  for _, storage in ipairs({ "cookie", "shm" }) do
+    describe("logout of one audience with remember (" .. storage .. " storage)", function()
+      local cookie_name = "logout_cookie"
+      local remember_cookie_name = "logout_remember"
+
+      local function init(remember)
+        session.init({
+          cookie_name = cookie_name,
+          remember_cookie_name = remember_cookie_name,
+          storage = storage ~= "cookie" and storage or nil,
+          shm = { prefix = "logout" },
+          remember = remember,
+        })
+      end
+
+      local function open(cookies, audience)
+        session.__set_ngx_var({
+          ["cookie_" .. cookie_name] = cookies.session,
+          ["cookie_" .. remember_cookie_name] = cookies.remember,
+        })
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s = session.new({ audience = audience })
+        local ok, err = s:open()
+        return s, ok, err, headers
+      end
+
+      local function cookies_of(headers)
+        local cookies = headers["Set-Cookie"]
+        return {
+          session = extract_cookie(cookie_name, cookies),
+          remember = extract_cookie(remember_cookie_name, cookies),
+        }
+      end
+
+      -- a session with audiences a1 and a2
+      local function login()
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s = session.new({ audience = "a1" })
+        s:set_subject("john")
+        assert(s:save())
+        local cookies = cookies_of(headers)
+
+        local ok, _
+        s, ok, _, headers = open(cookies, "a2")
+        assert.is_nil(ok)
+        s:set_subject("john")
+        assert(s:save())
+        return cookies_of(headers)
+      end
+
+      it("does not create a remember cookie", function()
+        init(false)
+        local cookies = login()
+        assert.equals("", cookies.remember)
+
+        init(true)
+        local s, ok, _, headers = open(cookies, "a2")
+        assert.is_true(ok)
+        assert.is_true(s:logout())
+        assert.equals("", extract_cookie(remember_cookie_name, headers["Set-Cookie"] or {}))
+        assert.is_not_equal("", extract_cookie(cookie_name, headers["Set-Cookie"]))
+      end)
+
+      if storage == "shm" then
+        it("clears the remember cookie when it cannot be written", function()
+          local utils = require "resty.session.utils"
+          local shm = utils.load_storage("shm", { shm = { prefix = "logout" } })
+          local failing = false
+          local store = setmetatable({
+            set = function(_, name, ...)
+              if failing and name == remember_cookie_name then
+                return nil, "set failed"
+              end
+              return shm:set(name, ...)
+            end,
+          }, { __index = function(_, method)
+            return function(_, ...)
+              return shm[method](shm, ...)
+            end
+          end })
+
+          session.init({
+            cookie_name = cookie_name,
+            remember_cookie_name = remember_cookie_name,
+            storage = store,
+            remember = true,
+          })
+          local cookies = login()
+
+          local s, ok, _, headers = open(cookies, "a2")
+          assert.is_true(ok)
+          failing = true
+          assert.is_true(s:logout())
+          failing = false
+          local cleared
+          for _, v in ipairs(headers["Set-Cookie"]) do
+            if v:find(remember_cookie_name .. "=;", 1, true) == 1 then
+              cleared = true
+            end
+          end
+          assert.is_true(cleared)
+
+          -- the old remember cookie does not restore the session anymore
+          _, ok = open({ remember = cookies.remember }, "a1")
+          assert.is_nil(ok)
+        end)
+      end
+
+      it("removes the audience from the remember cookie", function()
+        init(true)
+        local cookies = login()
+        assert.is_not_equal("", cookies.remember)
+
+        local s, ok, _, headers = open(cookies, "a2")
+        assert.is_true(ok)
+        assert.is_true(s:logout())
+        local remember = extract_cookie(remember_cookie_name, headers["Set-Cookie"])
+        assert.is_not_equal("", remember)
+
+        -- restoring from the remember cookie brings back only the other audience
+        _, ok = open({ remember = remember }, "a2")
+        assert.is_nil(ok)
+        _, ok = open({ remember = remember }, "a1")
+        assert.is_true(ok)
+      end)
+    end)
+  end
+
   describe("session sid and issuer", function()
     local cookie_name = "sid_cookie"
     local remember_cookie_name = "sid_remember_cookie"

@@ -3328,6 +3328,11 @@ function metatable:logout()
 
   remove(data, data_index)
 
+  -- the logged out audience was removed, so point to an audience that remains
+  if data_index > #data then
+    self.data_index = #data
+  end
+
   local ok, err, stale = save(self, STATE_CLOSED)
   if not ok then
     if stale then
@@ -3341,9 +3346,21 @@ function metatable:logout()
     if not self.remember_meta then
       open(self, true, true)
     end
-    local ok, err, stale = save(self, nil, true)
-    if not ok and not stale then
-      log(WARN, "[session] ", err)
+
+    -- the remember cookie is written without the audience, but a logout does
+    -- not create a remember cookie
+    local remember_meta = self.remember_meta
+    if remember_meta and remember_meta.creation_time then
+      local ok, err = save(self, nil, true)
+      if not ok then
+        -- otherwise a restore from the remember cookie would bring back the
+        -- audience, so the session is not remembered anymore
+        log(WARN, "[session] ", err, ", clearing the remember cookie")
+        ok, err = destroy(self, true)
+        if not ok then
+          log(WARN, "[session] ", err)
+        end
+      end
     end
   end
 
