@@ -463,6 +463,181 @@ local function handle_revocation_error(self, err, msg)
 end
 
 
+--
+-- Revocation marks.
+--
+-- A mark revokes the sessions of a sid or of a subject (of an issuer) that were
+-- authenticated at or before the time of the mark, in every audience. Only the
+-- audiences that have the sid or the subject are revoked, the other audiences of
+-- a session stay. Marks are kept in the session storage, or for cookie sessions
+-- in the revocation storage, under a hash of the kind, the issuer, and the value,
+-- so that they have the size of a session key and do not reveal the subjects.
+local is_entry_revoked, write_revocation_mark do
+  local update_time = ngx.update_time
+  local tostring = tostring
+  local floor = math.floor
+  local now = ngx.now
+
+  local REVOKE_KINDS = { "sid", "subject" }
+  local REVOKE_ENTRY_INDEXES = { sid = 4, subject = 3 }
+
+  local function get_mark_key(kind, issuer, value)
+    issuer = issuer or ""
+    return sha256_storage_key(fmt("r:%s:%d:%s:%d:%s", kind, #issuer, issuer, #value, value))
+  end
+
+  -- returns the time of the mark (in milliseconds), `false` when there is none
+  local function read_mark(self, key)
+    local cookie_name = self.cookie_name
+    local storage = self.storage
+    if storage then
+      local cached = storage_cache_get(self, cookie_name, key)
+      if cached ~= nil then
+        return cached
+      end
+
+      local value, err = storage:get(cookie_name, key, time())
+      if err then
+        return nil, errmsg(err, "unable to check session revocation")
+      end
+
+      local revoked_at = false
+      if value then
+        revoked_at = tonumber(value)
+        if not revoked_at then
+          return nil, "invalid session revocation mark"
+        end
+      end
+
+      storage_cache_set(self, cookie_name, key, revoked_at)
+
+      return revoked_at
+    end
+
+    local cache_ttl = self.revocation_cache_ttl
+    local error_cache_ttl = self.revocation_error_cache_ttl
+    if cache_ttl > 0 or error_cache_ttl > 0 then
+      local cached, err = revocation_cache_get(self, cookie_name, key)
+      if err then
+        return nil, err
+      end
+
+      if cached ~= nil then
+        return cached
+      end
+    end
+
+    local value, err = self.revocation:get(cookie_name, key, time())
+    local revoked_at = false
+    if value and not err then
+      revoked_at = tonumber(value)
+      if not revoked_at then
+        err = "invalid session revocation mark"
+      end
+    end
+
+    if err then
+      local ok, revocation_err = handle_revocation_error(self, err, "unable to check session revocation")
+      if not ok then
+        if error_cache_ttl > 0 then
+          revocation_error_cache_set(self, cookie_name, key, revocation_err, error_cache_ttl)
+        end
+
+        return nil, revocation_err
+      end
+
+      if error_cache_ttl > 0 then
+        revocation_error_cache_set(self, cookie_name, key, false, error_cache_ttl)
+      end
+
+      return false
+    end
+
+    if cache_ttl > 0 then
+      revocation_cache_set(cookie_name, key, revoked_at, cache_ttl)
+    end
+
+    return revoked_at
+  end
+
+  is_entry_revoked = function(self, entry)
+    local auth_time = entry[6]
+    if not auth_time then
+      return false
+    end
+
+    local revoke = self.revoke_kinds
+    for i = 1, #REVOKE_KINDS do
+      local kind = REVOKE_KINDS[i]
+      local value = revoke[kind] and entry[REVOKE_ENTRY_INDEXES[kind]]
+      if value then
+        local key, err = get_mark_key(kind, entry[5], value)
+        if not key then
+          return nil, err
+        end
+
+        local revoked_at
+        revoked_at, err = read_mark(self, key)
+        if err then
+          return nil, err
+        end
+
+        if revoked_at and auth_time <= revoked_at then
+          return true
+        end
+      end
+    end
+
+    return false
+  end
+
+  write_revocation_mark = function(self, kind, issuer, value, ttl)
+    local revoke = self.revoke_kinds
+    if not revoke or not revoke[kind] then
+      return nil, "revoking sessions by " .. kind .. " is not enabled"
+    end
+
+    if not ttl then
+      local absolute_timeout = self.absolute_timeout
+      local remember_absolute_timeout = self.remember_absolute_timeout
+      if absolute_timeout == 0 or remember_absolute_timeout == 0 then
+        return nil, "revocation ttl is required when sessions have no absolute timeout"
+      end
+
+      ttl = max(absolute_timeout, remember_absolute_timeout) + self.stale_ttl
+    end
+
+    local key, err = get_mark_key(kind, issuer, value)
+    if not key then
+      return nil, err
+    end
+
+    update_time()
+    local current_time = time()
+    local revoked_at = floor(now() * 1000)
+    local cookie_name = self.cookie_name
+    local store = self.storage or self.revocation
+    local ok
+    ok, err = store:set(cookie_name, key, tostring(revoked_at), ttl, current_time)
+    if not ok then
+      return nil, errmsg(err, "unable to revoke sessions")
+    end
+
+    if self.storage then
+      storage_cache_set(self, cookie_name, key, revoked_at)
+
+    else
+      local cache_ttl = self.revocation_cache_ttl
+      if cache_ttl > 0 then
+        revocation_cache_set(cookie_name, key, revoked_at, cache_ttl)
+      end
+    end
+
+    return true
+  end
+end
+
+
 local EXCHANGE_KEY_PREFIX = "x:"
 -- Exchange records of storage sessions live stale_ttl plus this margin, so that a record
 -- outlives the data of the session it was exchanged from (which is expired to stale_ttl
@@ -886,13 +1061,23 @@ end
 --
 -- Encodes and decodes the session data.
 --
--- The entries of the session data are `{ data, audience, subject, sid, issuer }`.
+-- The entries of the session data are
+-- `{ data, audience, subject, sid, issuer, auth_time }`.
 -- A missing value before a later one is stored as `false` (instead of a JSON
 -- null), so that older versions, that do not know the later values, read it as
 -- a missing value.
+--
+-- With `revoke`, the entries that have a subject or a sid also keep the time
+-- (in milliseconds) when they were authenticated: the time of the save that
+-- added them, or for the entries that do not have it, the creation time of the
+-- session.
 local encode_data, decode_data do
-  local ENTRY_FIRST = 3 -- subject
-  local ENTRY_LAST  = 5 -- issuer
+  local floor = math.floor
+  local now = ngx.now
+
+  local ENTRY_FIRST     = 3 -- subject
+  local ENTRY_AUTH_TIME = 6
+  local ENTRY_LAST      = ENTRY_AUTH_TIME
 
   local function restore_entries(data)
     for i = 1, #data do
@@ -907,7 +1092,20 @@ local encode_data, decode_data do
     end
   end
 
-  encode_data = function(data)
+  local function set_auth_times(data, auth_time)
+    for i = 1, #data do
+      local entry = data[i]
+      if entry[ENTRY_AUTH_TIME] == nil and (entry[3] ~= nil or entry[4] ~= nil) then
+        entry[ENTRY_AUTH_TIME] = auth_time
+      end
+    end
+  end
+
+  encode_data = function(data, revoke)
+    if revoke then
+      set_auth_times(data, floor(now() * 1000))
+    end
+
     for i = 1, #data do
       local entry = data[i]
       local last
@@ -932,13 +1130,18 @@ local encode_data, decode_data do
     return json, err
   end
 
-  decode_data = function(json)
+  decode_data = function(json, revoke, creation_time)
     local data, err = decode_json(json)
     if not data then
       return nil, err
     end
 
     restore_entries(data)
+
+    if revoke then
+      set_auth_times(data, creation_time * 1000)
+    end
+
     return data
   end
 end
@@ -1379,9 +1582,43 @@ local function open(self, remember, meta_only)
       end
     end
 
-    data, err = decode_data(plaintext)
+    data, err = decode_data(plaintext, self.revoke_kinds, creation_time)
     if not data then
       return nil, errmsg(err, "unable to json decode session data")
+    end
+  end
+
+  -- drops the revoked audiences: the requested one, or when restoring from the
+  -- remember cookie, all of them (the other ones are checked when they are opened)
+  local audience_revoked
+  if self.revoke_kinds then
+    for i = #data, 1, -1 do
+      local entry = data[i]
+      if remember or entry[2] == audience then
+        local entry_revoked, err = is_entry_revoked(self, entry)
+        if err then
+          return nil, err
+        end
+
+        if entry_revoked then
+          remove(data, i)
+          if info_data then
+            info_data[entry[2]] = nil
+          end
+
+          audience_revoked = true
+        end
+      end
+    end
+
+    if audience_revoked and #data == 0 then
+      if remember then
+        self.remember_meta = DUMMY_REMEMBER_META
+      else
+        self.meta = DUMMY_META
+      end
+
+      return nil, "session revoked"
     end
   end
 
@@ -1403,7 +1640,7 @@ local function open(self, remember, meta_only)
     self.state = STATE_NEW
     self.data = data
     self.data_index = count + 1
-    return nil, "missing session audience", true
+    return nil, audience_revoked and "session revoked" or "missing session audience", true
   end
 
   self.state = stale and STATE_STALE or STATE_OPEN
@@ -1481,7 +1718,7 @@ local function save(self, state, remember)
       end
     end
 
-    data, err = encode_data(data)
+    data, err = encode_data(data, self.revoke_kinds)
     if not data then
       return nil, errmsg(err, "unable to json encode session data")
     end
@@ -2501,7 +2738,11 @@ end
 -- session.set_subject("john@doe.com")
 function metatable:set_subject(subject)
   assert(self.state ~= STATE_CLOSED, "unable to set subject on closed session")
-  self.data[self.data_index][3] = subject
+  local entry = self.data[self.data_index]
+  if entry[3] ~= subject then
+    entry[3] = subject
+    entry[6] = nil -- a new authentication
+  end
 end
 
 
@@ -2539,7 +2780,11 @@ end
 function metatable:set_sid(sid)
   assert(self.state ~= STATE_CLOSED, "unable to set sid on closed session")
   assert(sid == nil or type(sid) == "string", "invalid sid")
-  self.data[self.data_index][4] = sid
+  local entry = self.data[self.data_index]
+  if entry[4] ~= sid then
+    entry[4] = sid
+    entry[6] = nil -- a new authentication
+  end
 end
 
 
@@ -2577,7 +2822,11 @@ end
 function metatable:set_issuer(issuer)
   assert(self.state ~= STATE_CLOSED, "unable to set issuer on closed session")
   assert(issuer == nil or type(issuer) == "string", "invalid issuer")
-  self.data[self.data_index][5] = issuer
+  local entry = self.data[self.data_index]
+  if entry[5] ~= issuer then
+    entry[5] = issuer
+    entry[6] = nil -- a new authentication
+  end
 end
 
 
@@ -3189,6 +3438,7 @@ local session = {
 -- @field storage_cache_ttl Worker-local cache TTL for the session data of server-side storage sessions, `0` disables it. Other workers and servers may serve a destroyed session, or old session info, until it passes (defaults to `0`) (in seconds)
 -- @field storage_cache_size Worker-local cache size for the session data of server-side storage sessions, set by the first configuration that enables the cache (defaults to `1024`)
 -- @field exchange_once When set to `true`, a session can be exchanged for a new one (saved) only once: the first save wins, and the old session can only be read until `stale_ttl` passes. Cookie sessions need `revocation`, and custom storages need to implement `add`, otherwise an error is raised (defaults to `false`)
+-- @field revoke Kinds of revocations that the sessions are checked against when they are opened, use `sid` and `subject` (see @{module.revoke|session.revoke}). Each kind costs one storage lookup when a session that has that value is opened (cached like the session data, or for cookie sessions like the revocation records). Cookie sessions need `revocation` (defaults to `nil`)
 -- @field idling_timeout Idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. `900` (defaults to `900`, or 15 minutes) (in seconds)
 -- @field rolling_timeout Rolling timeout specifies how long the session can be used until it needs to be renewed, e.g. `3600` (defaults to `3600`, or an hour) (in seconds)
 -- @field absolute_timeout Absolute timeout limits how long the session can be renewed, until re-authentication is required, e.g. `86400` (defaults to `86400`, or a day) (in seconds)
@@ -3350,6 +3600,20 @@ local function opt(configuration, name, default)
     elseif name == "exchange_once" then
       assert(type(value) == "boolean", "invalid exchange once")
 
+    elseif name == "revoke" then
+      if value ~= false then
+        assert(type(value) == "table", "invalid revoke")
+        local kinds
+        for i = 1, #value do
+          local kind = value[i]
+          assert(kind == "sid" or kind == "subject", "invalid revoke")
+          kinds = kinds or {}
+          kinds[kind] = true
+        end
+
+        value = kinds or false
+      end
+
     elseif name == "storage_cache_ttl" then
       assert(type(value) == "number" and value >= 0, "invalid storage cache ttl")
 
@@ -3406,6 +3670,7 @@ function session.init(configuration)
   DEFAULTS.revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl", 5)
   DEFAULTS.revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", 5)
   DEFAULTS.exchange_once              = opt(configuration, "exchange_once", false)
+  DEFAULTS.revoke                     = opt(configuration, "revoke", false)
   DEFAULTS.storage_cache_ttl          = opt(configuration, "storage_cache_ttl", 0)
   DEFAULTS.storage_cache_size         = opt(configuration, "storage_cache_size", 1024)
 end
@@ -3470,6 +3735,7 @@ function session.new(configuration)
   local revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl",       DEFAULTS.revocation_cache_ttl)
   local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULTS.revocation_error_cache_ttl)
   local exchange_once              = opt(configuration, "exchange_once",              DEFAULTS.exchange_once)
+  local revoke_kinds               = opt(configuration, "revoke",                     DEFAULTS.revoke)
   local storage_cache_ttl          = opt(configuration, "storage_cache_ttl",          DEFAULTS.storage_cache_ttl)
   local storage_cache_size         = opt(configuration, "storage_cache_size",         DEFAULTS.storage_cache_size)
 
@@ -3492,6 +3758,10 @@ function session.new(configuration)
       assert(revocation, "exchange_once requires a session storage or a session revocation storage")
       assert(type(revocation.add) == "function", "session revocation storage does not implement add")
     end
+  end
+
+  if revoke_kinds and not storage then
+    assert(revocation, "revoke requires a session storage or a session revocation storage")
   end
 
   if cookie_prefix == "__Host-" then
@@ -3574,6 +3844,7 @@ function session.new(configuration)
     revocation_cache_ttl       = revocation_cache_ttl,
     revocation_error_cache_ttl = revocation_error_cache_ttl,
     exchange_once              = exchange_once,
+    revoke_kinds               = revoke_kinds,
     storage_cache_ttl          = storage_cache_ttl,
     ikm                        = ikm,
     ikm_fallbacks              = ikm_fallbacks,
@@ -3746,6 +4017,55 @@ function session.destroy(configuration)
   end
 
   return true, nil, true, true
+end
+
+
+---
+-- Revoke sessions.
+--
+-- Revokes the sessions of a sid (see @{instance:set_sid|session:set_sid}) or of
+-- a subject (see @{instance:set_subject|session:set_subject}) that were
+-- authenticated at or before now, without a session cookie, e.g. on an OpenID
+-- Connect back-channel logout. A revoked session is not opened anymore, and the
+-- audiences of a session that are not revoked stay logged in. The kind must be
+-- enabled with the `revoke` @{configuration}, and the issuer must be the one that
+-- the sessions have (see @{instance:set_issuer|session:set_issuer}).
+--
+-- The revocation is kept for `ttl` seconds, which defaults to the longer of
+-- `absolute_timeout` and `remember_absolute_timeout`, plus `stale_ttl`. It must
+-- be given when either of the absolute timeouts is `0`.
+--
+-- @function module.revoke
+-- @tparam table options `sid` or `subject`, and optionally `issuer` and `ttl`
+-- @tparam[opt] table configuration session @{configuration} overrides
+-- @treturn true|nil ok
+-- @treturn string error message
+--
+-- @usage
+-- local ok, err = require("resty.session").revoke({
+--   issuer = logout_token.iss,
+--   sid = logout_token.sid,
+-- })
+function session.revoke(options, configuration)
+  assert(type(options) == "table", "invalid revoke options")
+  local sid = options.sid
+  local subject = options.subject
+  local issuer = options.issuer
+  local ttl = options.ttl
+  assert(sid == nil or (type(sid) == "string" and sid ~= ""), "invalid sid")
+  assert(subject == nil or (type(subject) == "string" and subject ~= ""), "invalid subject")
+  assert((sid == nil) ~= (subject == nil), "revoke requires either a sid or a subject")
+  assert(issuer == nil or type(issuer) == "string", "invalid issuer")
+  assert(ttl == nil or (type(ttl) == "number" and ttl > 0), "invalid revoke ttl")
+  -- the marks apply to every audience
+  assert(options.audience == nil, "revoke does not support audience")
+
+  local self = session.new(configuration)
+  if sid then
+    return write_revocation_mark(self, "sid", issuer, sid, ttl)
+  end
+
+  return write_revocation_mark(self, "subject", issuer, subject, ttl)
 end
 
 

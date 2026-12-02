@@ -181,6 +181,7 @@ http {
     * [Cookie Storage Configuration](#cookie-storage-configuration)
     * [Session Revocation Configuration](#session-revocation-configuration)
     * [Session Exchange Configuration](#session-exchange-configuration)
+    * [Session Revocation by Sid or Subject](#session-revocation-by-sid-or-subject)
     * [Running on Several Servers](#running-on-several-servers)
     * [Session Storage Cache](#session-storage-cache)
     * [DSHM Storage Configuration](#dshm-storage-configuration)
@@ -203,6 +204,7 @@ http {
         * [session.start](#sessionstart)
         * [session.logout](#sessionlogout)
         * [session.destroy](#sessiondestroy)
+        * [session.revoke](#sessionrevoke)
     * [Instance Methods](#instance-methods)
         * [session:open](#sessionopen-1)
         * [session:save](#sessionsave)
@@ -325,6 +327,7 @@ Here are the possible session configuration options:
 | `enforce_same_subject`      |   `false`    | When set to `true`, audiences need to share the same subject. The library removes non-subject matching audience data on save.                                                                                                                                                                        |
 | `stale_ttl`                 |     `10`     | When session is saved a new session is created, stale ttl specifies how long the old one can still be used, e.g. `10` (in seconds).                                                                                                                                                                  |
 | `exchange_once`             |   `false`    | When set to `true`, a session can be saved (exchanged for a new session id) only once: the first save wins, and the old session can only be read until `stale_ttl` passes. See [Session Exchange Configuration](#session-exchange-configuration).                                                    |
+| `revoke`                    |    `nil`     | Kinds of revocations that the sessions are checked against when they are opened, use `"sid"` and `"subject"`, e.g. `{ "sid" }`. See [Session Revocation by Sid or Subject](#session-revocation-by-sid-or-subject).                                                                                   |
 | `idling_timeout`            |    `900`     | Idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. `900` (15 minutes) (in seconds), `0` disables the checks and touching.                                                                                                                            |
 | `rolling_timeout`           |    `3600`    | Rolling timeout specifies how long the session can be used until it needs to be renewed, e.g. `3600` (an hour) (in seconds), `0` disables the checks and rolling.                                                                                                                                    |
 | `absolute_timeout`          |   `86400`    | Absolute timeout limits how long the session can be renewed, until re-authentication is required, e.g. `86400` (a day) (in seconds), `0` disables the checks.                                                                                                                                        |
@@ -540,6 +543,81 @@ require("resty.session").init({
   exchange_once = true,
 })
 ```
+
+
+## Session Revocation by Sid or Subject
+
+A session can be revoked without its cookie, e.g. when an OpenID Connect
+provider sends a [back-channel logout](https://openid.net/specs/openid-connect-backchannel-1_0.html),
+or when a user is to be logged out everywhere. On login, store the values that
+identify the session on the session (for the current audience):
+
+```lua
+session:set_subject(id_token.sub)
+session:set_sid(id_token.sid)       -- the session id of the identity provider
+session:set_issuer(id_token.iss)    -- needed only with more than one issuer
+```
+
+Enable the kinds of revocations that are checked, and revoke with the values
+of the logout:
+
+```lua
+require("resty.session").init({
+  storage = "redis",
+  revoke = { "sid", "subject" },
+})
+
+-- e.g. on a back-channel logout (after validating the logout token)
+local ok, err = require("resty.session").revoke({
+  issuer = logout_token.iss,
+  sid = logout_token.sid,   -- or: subject = logout_token.sub
+})
+```
+
+How it works:
+
+- `session.revoke` writes a mark with the current time. A session that has the
+  sid (or the subject) of the mark, and that was authenticated at or before
+  that time, is not opened anymore: `session:open` returns `nil` and
+  `"session revoked"`. The sessions authenticated later are not affected, so
+  the user can log in again.
+- A session is authenticated when an audience is saved with a subject or a sid
+  for the first time, or after `session:set_subject`, `session:set_sid`, or
+  `session:set_issuer` changes the value. Sessions saved before `revoke` was
+  enabled count as authenticated when they were created.
+- The mark applies to every audience that has the sid (or the subject), and
+  only to them: the other audiences of the session stay logged in, and a new
+  login to the revoked audience keeps them.
+- The issuer is part of the mark: a mark with an issuer revokes only the
+  sessions of that issuer, and a mark without an issuer only the sessions
+  without one.
+- Server-side storage sessions keep the marks in the session storage. Cookie
+  sessions keep them in the revocation storage, so `revocation` must be
+  configured. The marks are stored under a hash of the issuer and the value, so
+  they do not reveal the subjects, and they fit the storages that limit the key
+  size (e.g. MySQL).
+- The mark is kept as long as the revoked sessions could live: the longer of
+  `absolute_timeout` and `remember_absolute_timeout`, plus `stale_ttl`. When
+  either absolute timeout is `0`, give the time with `ttl`.
+
+Costs and things to be aware of:
+
+- Each enabled kind costs one storage lookup when a session that has that value
+  is opened. Enable only the kinds that you use.
+- The lookups of cookie sessions are cached like revocation records
+  (`revocation_cache_ttl`, and the errors follow `revocation_fail_mode`), and
+  the lookups of storage sessions like the session data (`storage_cache_ttl`).
+  The worker that revokes sees the revocation right away, the other workers
+  and servers within the cache ttl.
+- The times of the marks are in milliseconds and come from the server that
+  writes them, so the clocks of the servers need to be in sync.
+- Older versions of this library do not check the marks, so during a rolling
+  upgrade the servers that are not upgraded yet still accept revoked sessions.
+
+To log out all the sessions of an audience, change the `audience` (the sessions
+of the old audience are not opened anymore), and to log out all the sessions,
+change the `secret` without keeping the old one in `secret_fallbacks`. Neither
+needs `revoke`.
 
 
 ## Running on Several Servers
@@ -1067,6 +1145,25 @@ require "resty.session".destroy()
 -- OR
 local ok, err, exists, destroyed = require "resty.session".destroy({
   cookie_name = "auth",
+})
+```
+
+
+### session.revoke
+
+**syntax:** *ok, err = session.revoke(options, configuration)*
+
+Revokes the sessions of a sid or of a subject that were authenticated at or
+before now, without a session cookie. The `options` table has either `sid` or
+`subject`, and optionally `issuer` and `ttl` (in seconds). The kind must be
+enabled with the `revoke` configuration. The revocation applies to every
+audience that has the sid or the subject, so `audience` is not accepted. See
+[Session Revocation by Sid or Subject](#session-revocation-by-sid-or-subject).
+
+```lua
+local ok, err = require "resty.session".revoke({
+  issuer = logout_token.iss,
+  sid = logout_token.sid,
 })
 ```
 
