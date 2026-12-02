@@ -182,6 +182,7 @@ http {
     * [Session Revocation Configuration](#session-revocation-configuration)
     * [Session Exchange Configuration](#session-exchange-configuration)
     * [Session Revocation by Sid or Subject](#session-revocation-by-sid-or-subject)
+    * [Reused Sessions](#reused-sessions)
     * [Running on Several Servers](#running-on-several-servers)
     * [Session Storage Cache](#session-storage-cache)
     * [DSHM Storage Configuration](#dshm-storage-configuration)
@@ -230,6 +231,8 @@ http {
         * [session:get_remember](#sessionget_remember)
         * [session:is_existing](#sessionis_existing)
         * [session:is_stale](#sessionis_stale)
+        * [session:is_reused](#sessionis_reused)
+        * [session:get_reused](#sessionget_reused)
         * [session:is_closed](#sessionis_closed)
         * [session:clear_request_cookie](#sessionclear_request_cookie)
         * [session:set_headers](#sessionset_headers)
@@ -328,6 +331,7 @@ Here are the possible session configuration options:
 | `stale_ttl`                 |     `10`     | When session is saved a new session is created, stale ttl specifies how long the old one can still be used, e.g. `10` (in seconds).                                                                                                                                                                  |
 | `exchange_once`             |   `false`    | When set to `true`, a session can be saved (exchanged for a new session id) only once: the first save wins, and the old session can only be read until `stale_ttl` passes. See [Session Exchange Configuration](#session-exchange-configuration).                                                    |
 | `revoke`                    |    `nil`     | Kinds of revocations that the sessions are checked against when they are opened, use `"sid"` and `"subject"`, e.g. `{ "sid" }`. See [Session Revocation by Sid or Subject](#session-revocation-by-sid-or-subject).                                                                                   |
+| `revoke_reuse`              |   `false`    | When set to `true`, a reused cookie session revokes the sessions that it was exchanged for (and its sids with `revoke` of `"sid"`). Also turns on `exchange_once`. See [Reused Sessions](#reused-sessions).                                                                                          |
 | `idling_timeout`            |    `900`     | Idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. `900` (15 minutes) (in seconds), `0` disables the checks and touching.                                                                                                                            |
 | `rolling_timeout`           |    `3600`    | Rolling timeout specifies how long the session can be used until it needs to be renewed, e.g. `3600` (an hour) (in seconds), `0` disables the checks and rolling.                                                                                                                                    |
 | `absolute_timeout`          |   `86400`    | Absolute timeout limits how long the session can be renewed, until re-authentication is required, e.g. `86400` (a day) (in seconds), `0` disables the checks.                                                                                                                                        |
@@ -535,7 +539,8 @@ Things to be aware of:
   stolen cookie first, the cookie of the user becomes stale. A logout with it
   revokes the sessions that it was exchanged for only until `stale_ttl` passes,
   as after that the old session cannot be opened anymore. The sessions of the
-  stolen cookie then stay valid until they time out.
+  stolen cookie then stay valid until they time out, unless the application
+  reacts to the reuse of the old cookie (see [Reused Sessions](#reused-sessions)).
 
 ```lua
 require("resty.session").init({
@@ -550,6 +555,52 @@ require("resty.session").init({
   exchange_once = true,
 })
 ```
+
+
+## Reused Sessions
+
+With `exchange_once` and cookie sessions, an exchanged session that is used
+again after `stale_ttl` is rejected: `session:open` returns `nil` and
+`"session reused"`, and `session:is_reused` returns `true`. Either the browser
+did not get the new cookie (e.g. a lost response, or a client that was offline
+for longer than `stale_ttl`), or someone else has a copy of the cookie. The
+library cannot tell these apart.
+
+The session is then a new session, as after any session that does not open, so
+for example a new login replaces the reused cookie. `session:get_reused` gives
+the identity of the reused session (`audience`, `subject`, `sid`, and `issuer`),
+so that the application can react to it:
+
+```lua
+local session = require("resty.session").open()
+local reused = session:get_reused()
+if reused then
+  ngx.log(ngx.WARN, "reused session of ", reused.subject)
+
+  -- e.g. end the login of the identity provider (with revoke = { "sid" }),
+  -- which ends every copy of the session
+  require("resty.session").revoke({
+    issuer = reused.issuer,
+    sid = reused.sid,
+  })
+end
+```
+
+The library does not act on it by default. With `revoke_reuse = true` it
+revokes the sessions that the reused session was exchanged for, and with
+`revoke = { "sid" }` also the sids of its audiences. It turns on
+`exchange_once`.
+
+Things to be aware of:
+
+- Any response to a reuse can be triggered by anyone that has an old copy of the
+  cookie, e.g. from logs or a backup: revoking logs the user out, so it can be
+  used to log the user out until the old cookie times out. A lost response logs
+  the user out too.
+- Only cookie sessions report a reuse. The old sessions and the exchange records
+  of server-side storage sessions are removed soon after `stale_ttl`, so a reused
+  storage session is not found (`"unable to load session"`).
+- Before 4.5.0, a reused session was reported as `"session revoked"`.
 
 
 ## Session Revocation by Sid or Subject
@@ -1581,6 +1632,38 @@ has exchanged it.
 local session = require "resty.session".start()
 if session:is_stale() then
   -- another request has the new session cookie
+end
+```
+
+
+### session:is_reused
+
+**syntax:** *reused = session:is_reused()*
+
+Returns `true` when `session:open` rejected the session as reused (an exchanged
+cookie session used again after `stale_ttl`), otherwise `false`. The session is
+then a new session. See [Reused Sessions](#reused-sessions).
+
+```lua
+local session = require "resty.session".open()
+if session:is_reused() then
+  ngx.log(ngx.WARN, "reused session of ", session:get_reused().subject)
+end
+```
+
+
+### session:get_reused
+
+**syntax:** *reused = session:get_reused()*
+
+Returns the identity of the reused session (`{ audience, subject, sid, issuer }`)
+when `session:is_reused` returns `true`, otherwise `nil`.
+
+```lua
+local session = require "resty.session".open()
+local reused = session:get_reused()
+if reused then
+  require "resty.session".revoke({ issuer = reused.issuer, sid = reused.sid })
 end
 ```
 

@@ -125,6 +125,9 @@ local STATE_NEW    = "new"
 local STATE_OPEN   = "open"
 local STATE_CLOSED = "closed"
 local STATE_STALE  = "stale" -- exchanged by another request, can only be read
+-- the states of a session in the revocation storage, see is_session_revoked
+local REUSED  = "reused" -- exchanged by another request more than stale_ttl ago, and used again
+local REVOKED = "revoked"
 
 
 local function is_open(self)
@@ -887,16 +890,19 @@ local function is_session_exchanged(self)
 end
 
 
--- returns `true` as the fourth value when the result is from the cache, and
--- reads the revocation storage when called with `skip_cache`
+-- Returns the state of the session in the revocation storage: `nil` when it is
+-- not revoked, `STATE_STALE` when it was exchanged and can still be read,
+-- `REUSED` when it was exchanged more than stale ttl ago, or `REVOKED`.
+-- Returns `true` as the third value when the state is from the cache, and reads
+-- the revocation storage when called with `skip_cache`.
 local function is_session_revoked(self, sid, cookie_name, skip_cache)
   if self.storage or not sid then
-    return false, nil
+    return nil
   end
 
   local revocation = self.revocation
   if not revocation then
-    return false, nil
+    return nil
   end
 
   local key, herr = self.hash_storage_key(sid)
@@ -912,25 +918,29 @@ local function is_session_revoked(self, sid, cookie_name, skip_cache)
       return nil, err
     end
 
-    if value == true or value == false then
-      return value, nil, nil, true
+    if value == true then
+      return REVOKED, nil, true
+    end
+
+    if value == false then
+      return nil, nil, true
     end
 
     -- the time from which an exchanged session is revoked
     if value then
       if time() < value then
-        return false, nil, true, true
+        return STATE_STALE, nil, true
       end
 
-      return true, nil, nil, true
+      return REUSED, nil, true
     end
   end
 
   local current_time = time()
   local data, err = revocation:get(cookie_name, key, current_time)
-  local revoked_at
+  local revoked_at, successor
   if data and not err then
-    revoked_at = parse_revocation(data)
+    revoked_at, successor = parse_revocation(data)
     if not revoked_at then
       err = "invalid revocation record"
     end
@@ -950,24 +960,57 @@ local function is_session_revoked(self, sid, cookie_name, skip_cache)
       revocation_error_cache_set(self, cookie_name, key, false, error_cache_ttl)
     end
 
-    return false, nil
+    return nil
   end
 
-  if revoked_at and current_time < revoked_at then
+  if not revoked_at then
+    if cache_ttl > 0 then
+      revocation_cache_set(cookie_name, key, false, cache_ttl)
+    end
+
+    return nil
+  end
+
+  if current_time < revoked_at then
     -- exchanged session that can still be read
     if cache_ttl > 0 then
       revocation_cache_set(cookie_name, key, revoked_at, cache_ttl)
     end
 
-    return false, nil, true
+    return STATE_STALE
   end
 
-  local revoked = revoked_at ~= nil
+  if successor and revoked_at ~= tonumber(REVOCATION_MARK) then
+    -- exchanged session that is used again after stale ttl (the sessions that
+    -- are revoked on logout are revoked since time 1)
+    if cache_ttl > 0 then
+      revocation_cache_set(cookie_name, key, revoked_at, cache_ttl)
+    end
+
+    return REUSED
+  end
+
   if cache_ttl > 0 then
-    revocation_cache_set(cookie_name, key, revoked, cache_ttl)
+    revocation_cache_set(cookie_name, key, true, cache_ttl)
   end
 
-  return revoked, nil
+  return REVOKED
+end
+
+
+-- checks from the revocation storage (and not from the cache) that the session
+-- is not revoked (or reused) before it is saved
+local function check_revocation(self, sid, cookie_name)
+  local state, err = is_session_revoked(self, sid, cookie_name, true)
+  if err then
+    return nil, err
+  end
+
+  if state == REVOKED or state == REUSED then
+    return nil, "session revoked"
+  end
+
+  return true
 end
 
 
@@ -1005,12 +1048,13 @@ local function mark_session_revoked(self, remember, meta)
     return true
   end
 
-  local revoked, revocation_err = is_session_revoked(self, sid, cookie_name)
+  local state, revocation_err = is_session_revoked(self, sid, cookie_name)
   if revocation_err then
     return nil, revocation_err
   end
 
-  if revoked then
+  if state == REVOKED or state == REUSED then
+    -- already revoked
     return true
   end
 
@@ -1283,6 +1327,36 @@ local function open_failed(self, remember, err)
 end
 
 
+-- With `revoke_reuse`, revokes the sessions exchanged from a reused session,
+-- and the sids of its audiences (with `revoke` of `sid`). The errors are only
+-- logged, as the reused session is rejected anyway.
+local function revoke_reused(self, remember, sid, cookie_name, current_time, creation_time, data)
+  local key, err = self.hash_storage_key(sid)
+  if key then
+    local ttl = get_store_ttl(self, remember, current_time, creation_time) + self.stale_ttl
+    local _
+    _, err = revoke_exchanges(self, self.revocation, cookie_name, key, current_time, ttl)
+  end
+
+  if err then
+    log(WARN, "[session] ", errmsg(err, "unable to revoke the sessions exchanged from a reused session"))
+  end
+
+  local revoke = self.revoke_kinds
+  if revoke and revoke.sid then
+    for i = 1, #data do
+      local entry = data[i]
+      if entry[4] then
+        local ok, err = write_revocation_mark(self, "sid", entry[5], entry[4])
+        if not ok then
+          log(WARN, "[session] ", errmsg(err, "unable to revoke the sid of a reused session"))
+        end
+      end
+    end
+  end
+end
+
+
 local function derive_aes_key(ikm, sid, remember_safety)
   if remember_safety then
     return derive_aes_gcm_256_key_and_iv(ikm, sid, remember_safety)
@@ -1502,11 +1576,11 @@ local function open(self, remember, meta_only)
     end
   end
 
-  local revoked, err, stale, cached = is_session_revoked(self, sid, cookie_name)
+  local state, err, cached = is_session_revoked(self, sid, cookie_name)
   if err then
     return nil, err
   end
-  if revoked then
+  if state == REVOKED then
     return nil, "session revoked"
   end
 
@@ -1653,6 +1727,37 @@ local function open(self, remember, meta_only)
     end
   end
 
+  if state == REUSED then
+    -- an exchanged session that is used again after stale ttl: the browser did
+    -- not get the new cookie, or someone else has a copy of it. It is rejected,
+    -- and this stays a new session, but the identity of the session is kept,
+    -- so that the application can react to it (see session:get_reused).
+    local reused = { audience = audience }
+    for i = 1, #data do
+      local entry = data[i]
+      if entry[2] == audience then
+        reused.subject = entry[3]
+        reused.sid     = entry[4]
+        reused.issuer  = entry[5]
+        break
+      end
+    end
+
+    if self.revoke_reuse then
+      revoke_reused(self, remember, sid, cookie_name, current_time, creation_time, data)
+    end
+
+    if remember then
+      self.remember_meta = DUMMY_REMEMBER_META
+    else
+      self.meta = DUMMY_META
+    end
+
+    self.reused = reused
+
+    return nil, "session reused", true
+  end
+
   -- drops the revoked audiences: the requested one, or when restoring from the
   -- remember cookie, all of them (the other ones are checked when they are opened)
   local audience_revoked
@@ -1702,7 +1807,7 @@ local function open(self, remember, meta_only)
     return nil, audience_revoked and "session revoked" or "missing session audience", true
   end
 
-  self.state = stale and STATE_STALE or STATE_OPEN
+  self.state = state == STATE_STALE and STATE_STALE or STATE_OPEN
   self.data = data
   self.data_index = audience_index
 
@@ -2038,13 +2143,9 @@ local function save(self, state, remember)
       -- the session was opened with a cached revocation lookup, and it may have
       -- been revoked elsewhere, so check that it is not before it is exchanged
       -- (with exchange once, claiming the exchange checks it)
-      local revoked, err = is_session_revoked(self, old_sid, cookie_name, true)
-      if err then
+      local ok, err = check_revocation(self, old_sid, cookie_name)
+      if not ok then
         return nil, err
-      end
-
-      if revoked then
-        return nil, "session revoked"
       end
     end
 
@@ -3062,6 +3163,56 @@ end
 
 
 ---
+-- Check whether the session was reused.
+--
+-- A cookie session (with `exchange_once`) that another request exchanged for a
+-- new one, and that is used again after `stale_ttl`, is rejected:
+-- @{instance:open|session:open} returns `nil, "session reused"`. Either the
+-- browser did not get the new cookie (e.g. a lost response, or a client that
+-- was offline), or someone else has a copy of the cookie. The session is then
+-- a new session, as after any session that does not open, and the identity of
+-- the reused session is given by @{instance:get_reused|session:get_reused}.
+--
+-- @function instance:is_reused
+-- @treturn boolean `true` when the session was reused, otherwise `false`
+--
+-- @usage
+-- local session = require("resty.session").open()
+-- if session:is_reused() then
+--   ngx.log(ngx.WARN, "reused session of ", session:get_reused().subject)
+-- end
+function metatable:is_reused()
+  return self.reused ~= false
+end
+
+
+---
+-- Get the identity of a reused session.
+--
+-- When @{instance:is_reused|session:is_reused} returns `true`, returns the
+-- identity of the reused session for the audience of this session, so that the
+-- application can react to the reuse, e.g. revoke the login of the identity
+-- provider with @{module.revoke|session.revoke} (see also the `revoke_reuse`
+-- @{configuration}).
+--
+-- @function instance:get_reused
+-- @treturn table|nil `{ audience, subject, sid, issuer }` of the reused session, or `nil`
+--
+-- @usage
+-- local session = require("resty.session").open()
+-- local reused = session:get_reused()
+-- if reused then
+--   require("resty.session").revoke({
+--     issuer = reused.issuer,
+--     sid = reused.sid,
+--   })
+-- end
+function metatable:get_reused()
+  return self.reused or nil
+end
+
+
+---
 -- Check whether the session is closed.
 --
 -- A session is closed after it is destroyed, logged out (from its last
@@ -3088,8 +3239,12 @@ local function open_session(self)
     return nil, err
   end
 
-  local remembered = open(self, true)
+  local remembered, remember_err = open(self, true)
   if not remembered then
+    if self.reused then
+      return nil, remember_err
+    end
+
     return nil, err
   end
 
@@ -3611,6 +3766,7 @@ local session = {
 -- @field storage_cache_size Worker-local cache size for the session data of server-side storage sessions, set by the first configuration that enables the cache (defaults to `1024`)
 -- @field exchange_once When set to `true`, a session can be exchanged for a new one (saved) only once: the first save wins, and the old session can only be read until `stale_ttl` passes. Cookie sessions need `revocation`, and custom storages need to implement `add`, otherwise an error is raised (defaults to `false`)
 -- @field revoke Kinds of revocations that the sessions are checked against when they are opened, use `sid` and `subject` (see @{module.revoke|session.revoke}). Each kind costs one storage lookup when a session that has that value is opened (cached like the session data, or for cookie sessions like the revocation records). Cookie sessions need `revocation` (defaults to `nil`)
+-- @field revoke_reuse When set to `true`, a reused cookie session (see @{instance:is_reused|session:is_reused}) revokes the sessions that it was exchanged for, and the sids of its audiences (with `revoke` of `sid`). Anyone that has an old copy of the cookie can then log the user out. It also turns on `exchange_once`, and needs cookie sessions (defaults to `false`)
 -- @field idling_timeout Idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. `900` (defaults to `900`, or 15 minutes) (in seconds)
 -- @field rolling_timeout Rolling timeout specifies how long the session can be used until it needs to be renewed, e.g. `3600` (defaults to `3600`, or an hour) (in seconds)
 -- @field absolute_timeout Absolute timeout limits how long the session can be renewed, until re-authentication is required, e.g. `86400` (defaults to `86400`, or a day) (in seconds)
@@ -3772,6 +3928,9 @@ local function opt(configuration, name, default)
     elseif name == "exchange_once" then
       assert(type(value) == "boolean", "invalid exchange once")
 
+    elseif name == "revoke_reuse" then
+      assert(type(value) == "boolean", "invalid revoke reuse")
+
     elseif name == "revoke" then
       if value ~= false then
         assert(type(value) == "table", "invalid revoke")
@@ -3843,6 +4002,7 @@ function session.init(configuration)
   DEFAULTS.revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", 5)
   DEFAULTS.exchange_once              = opt(configuration, "exchange_once", false)
   DEFAULTS.revoke                     = opt(configuration, "revoke", false)
+  DEFAULTS.revoke_reuse               = opt(configuration, "revoke_reuse", false)
   DEFAULTS.storage_cache_ttl          = opt(configuration, "storage_cache_ttl", 0)
   DEFAULTS.storage_cache_size         = opt(configuration, "storage_cache_size", 1024)
 end
@@ -3908,6 +4068,7 @@ function session.new(configuration)
   local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULTS.revocation_error_cache_ttl)
   local exchange_once              = opt(configuration, "exchange_once",              DEFAULTS.exchange_once)
   local revoke_kinds               = opt(configuration, "revoke",                     DEFAULTS.revoke)
+  local revoke_reuse               = opt(configuration, "revoke_reuse",               DEFAULTS.revoke_reuse)
   local storage_cache_ttl          = opt(configuration, "storage_cache_ttl",          DEFAULTS.storage_cache_ttl)
   local storage_cache_size         = opt(configuration, "storage_cache_size",         DEFAULTS.storage_cache_size)
 
@@ -3923,6 +4084,12 @@ function session.new(configuration)
     storage_cache_ttl = 0
   end
 
+  if revoke_reuse then
+    -- a reuse is detected with the exchange records of cookie sessions
+    assert(not storage, "revoke_reuse requires cookie sessions")
+    exchange_once = true
+  end
+
   if exchange_once then
     if storage then
       assert(type(storage.add) == "function", "session storage does not implement add")
@@ -3935,6 +4102,7 @@ function session.new(configuration)
   if revoke_kinds and not storage then
     assert(revocation, "revoke requires a session storage or a session revocation storage")
   end
+
 
   if cookie_prefix == "__Host-" then
     cookie_name          = cookie_prefix .. cookie_name
@@ -4017,6 +4185,7 @@ function session.new(configuration)
     revocation_error_cache_ttl = revocation_error_cache_ttl,
     exchange_once              = exchange_once,
     revoke_kinds               = revoke_kinds,
+    revoke_reuse               = revoke_reuse,
     storage_cache_ttl          = storage_cache_ttl,
     ikm                        = ikm,
     ikm_fallbacks              = ikm_fallbacks,
@@ -4024,6 +4193,7 @@ function session.new(configuration)
     response_headers           = response_headers,
     state                      = STATE_NEW,
     existing                   = false,
+    reused                     = false,
     meta                       = DUMMY_META,
     remember_meta              = DUMMY_REMEMBER_META,
     info                       = info,
