@@ -500,6 +500,85 @@ for _, case in ipairs(cases) do
 end
 
 
+-- a shm storage whose set fails when armed
+local function failing_storage()
+  local utils = require "resty.session.utils"
+  local shm = utils.load_storage("shm", { shm = storages.config("shm", "failing") })
+  local storage = { fail_sets = {} }
+  local sets = 0
+
+  function storage.set(_, ...)
+    sets = sets + 1
+    if storage.fail_sets[sets] then
+      return nil, "set failed"
+    end
+    return shm:set(...)
+  end
+
+  -- fail the nth set from now
+  function storage.fail(n)
+    storage.fail_sets = { [sets + n] = true }
+  end
+
+  for _, method in ipairs({ "get", "add", "replace", "delete" }) do
+    storage[method] = function(_, ...)
+      return shm[method](shm, ...)
+    end
+  end
+
+  return storage
+end
+
+
+for _, mode in ipairs({ "storage", "cookie" }) do
+  describe("destroy of a chain of exchanges with " .. mode .. " sessions", function()
+    -- the first write revokes the session in the middle of the chain, and the
+    -- second one the session that is logged out
+    for _, failing in ipairs({ 1, 2 }) do
+      it("can be retried after write " .. failing .. " fails", function()
+        local store = failing_storage()
+        local conf = {
+          cookie_name = cookie_name,
+          exchange_once = true,
+          stale_ttl = 10,
+          revocation_fail_mode = "closed",
+          revocation_cache_ttl = 0,
+          revocation_error_cache_ttl = 0,
+        }
+        if mode == "storage" then
+          conf.storage = store
+        else
+          conf.storage = "cookie"
+          conf.revocation = store
+        end
+        session.init(conf)
+
+        -- cookie -> cookie1 -> cookie2
+        local cookie = create_session()
+        local cookie1 = assert(save_session(assert(open_session(cookie))))
+        local cookie2 = assert(save_session(assert(open_session(cookie1))))
+
+        store.fail(failing)
+        session.__set_ngx_header({})
+        local s = assert(open_session(cookie))
+        local ok, err = s:destroy()
+        assert.is_nil(ok)
+        assert.is_string(err)
+
+        -- a new request with the same cookie finishes it
+        session.__set_ngx_header({})
+        s = assert(open_session(cookie))
+        assert.is_true(s:destroy())
+
+        assert.is_nil(open_session(cookie))
+        assert.is_nil(open_session(cookie1))
+        assert.is_nil(open_session(cookie2))
+      end)
+    end
+  end)
+end
+
+
 describe("exchange once with a storage without add", function()
   it("raises an error", function()
     local storage = {
