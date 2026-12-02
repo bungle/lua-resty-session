@@ -13,8 +13,15 @@ All notable changes to `lua-resty-session` will be documented in this file.
   logout, for server-side storage sessions and for cookie sessions with a revocation storage.
   Each enabled kind costs one storage lookup when a session that has that value is opened.
   Servers that are not upgraded yet do not check the revocations.
+- feat(session): `session:is_reused` tells that `session:open` rejected an exchanged cookie
+  session (with `exchange_once`) that was used again after `stale_ttl`, and
+  `session:get_reused` gives its identity, so that the application can react to it
+- feat(session): `revoke_reuse` option to revoke the sessions that a reused session was
+  exchanged for, and its sids
 
 ### Changed
+- feat(session): `session:open` of a reused session returns `"session reused"` instead of
+  `"session revoked"`
 - fix(session): `session:logout` of one audience no longer creates a remember cookie when the
   session does not have one (it still rewrites an existing remember cookie without the audience)
 - fix(session): `revocation_fail_mode` only decides whether a session is trusted when the

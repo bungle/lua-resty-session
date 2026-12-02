@@ -182,7 +182,7 @@ for _, case in ipairs(cases) do
         local s3
         s3, err = open_session(cookie)
         assert.is_nil(s3)
-        assert.equals("session revoked", err)
+        assert.equals("session reused", err)
       end)
     end
 
@@ -698,6 +698,225 @@ describe("storage errors", function()
     end
     assert.is_true(cleared[cookie_name])
     assert.is_true(cleared[remember_cookie_name])
+  end)
+end)
+
+
+for _, st in ipairs(storages.names) do
+  describe("reuse of an exchanged cookie session" .. storages.tags(st), function()
+    local utils = require "resty.session.utils"
+    local sid, other_sid
+
+    local function init(overrides)
+      configure(st, "cookie", overrides)
+      session.__set_ngx_var({})
+    end
+
+    -- opens and returns the session also when it does not open
+    local function open(cookie, remember_cookie)
+      session.__set_ngx_var({
+        ["cookie_" .. cookie_name] = cookie,
+        ["cookie_" .. remember_cookie_name] = remember_cookie,
+      })
+      session.__set_ngx_header({})
+      local s = session.new()
+      local ok, err = s:open()
+      return s, ok, err
+    end
+
+    local function login(op_sid)
+      local s = session.new()
+      s:set("key", "value")
+      s:set_subject("john")
+      s:set_sid(op_sid)
+      s:set_issuer("https://op.example")
+      return assert(save_session(s))
+    end
+
+    -- returns the old cookie, and the cookie it was exchanged for
+    local function exchange(cookie)
+      local s = assert(open_session(cookie))
+      return cookie, assert(save_session(s))
+    end
+
+    before_each(function()
+      local id = utils.encode_base64url(utils.rand_bytes(12))
+      sid = "op-" .. id
+      other_sid = "op-other-" .. id
+    end)
+
+    it("is reported after stale ttl", function()
+      init()
+      local old = exchange(login(sid))
+
+      -- within stale ttl the session is stale, not reused
+      local s, ok = open(old)
+      assert.is_true(ok)
+      assert.equals("session is stale", select(2, save_session(s)))
+      assert.is_false(s:is_reused())
+
+      sleep(3)
+
+      local err
+      s, ok, err = open(old)
+      assert.is_nil(ok)
+      assert.equals("session reused", err)
+      assert.is_true(s:is_reused())
+      assert.is_false(s:is_existing())
+      assert.is_false(s:is_stale())
+
+      -- the identity of the reused session
+      assert.same({
+        audience = "default",
+        subject = "john",
+        sid = sid,
+        issuer = "https://op.example",
+      }, s:get_reused())
+
+      -- and this is a new session, with nothing from the reused one
+      assert.is_nil(s:get("key"))
+      assert.is_nil(s:get_subject())
+      assert.is_nil(s:get_sid())
+    end)
+
+    it("is replaced by a new login", function()
+      init()
+      local old = exchange(login(sid))
+      sleep(3)
+
+      local s, ok = open(old)
+      assert.is_nil(ok)
+      assert.is_true(s:is_reused())
+      s:set_subject("jane")
+      local cookie = assert(save_session(s))
+
+      s, ok = open(cookie)
+      assert.is_true(ok)
+      assert.is_false(s:is_reused())
+      assert.is_nil(s:get_reused())
+      assert.equals("jane", s:get_subject())
+      assert.is_nil(s:get_sid())
+    end)
+
+    it("is not reported for a session that opens", function()
+      init()
+      local s, ok = open(login(sid))
+      assert.is_true(ok)
+      assert.is_false(s:is_reused())
+      assert.is_nil(s:get_reused())
+    end)
+
+    it("is reported from the revocation cache", function()
+      init({ revocation_cache_ttl = 10 })
+      local old = exchange(login(sid))
+      sleep(3)
+
+      for _ = 1, 2 do
+        local s, ok, err = open(old)
+        assert.is_nil(ok)
+        assert.equals("session reused", err)
+        assert.is_true(s:is_reused())
+      end
+    end)
+
+    it("is not reported for a destroyed session", function()
+      init()
+      local cookie = login(sid)
+      local s = assert(open_session(cookie))
+      session.__set_ngx_header({})
+      assert.is_true(s:destroy())
+      sleep(3)
+
+      local ok, err
+      s, ok, err = open(cookie)
+      assert.is_nil(ok)
+      assert.equals("session revoked", err)
+      assert.is_false(s:is_reused())
+    end)
+
+    it("does not revoke anything without revoke_reuse", function()
+      init()
+      local old, new = exchange(login(sid))
+      sleep(3)
+
+      local _, ok = open(old)
+      assert.is_nil(ok)
+      _, ok = open(new)
+      assert.is_true(ok)
+    end)
+
+    it("revoke_reuse revokes the sessions that it was exchanged for, and its sids", function()
+      init({ revoke_reuse = true, revoke = { "sid" } })
+      local old, new = exchange(login(sid))
+      local same_sid = login(sid)
+      local other = login(other_sid)
+      sleep(3)
+
+      local s, ok, err = open(old)
+      assert.is_nil(ok)
+      assert.equals("session reused", err)
+      assert.is_true(s:is_reused())
+
+      _, ok, err = open(new)
+      assert.is_nil(ok)
+      assert.equals("session revoked", err)
+      _, ok, err = open(same_sid)
+      assert.is_nil(ok)
+      assert.equals("session revoked", err)
+      _, ok = open(other)
+      assert.is_true(ok)
+    end)
+
+    it("revoke_reuse without revoke of sid revokes only the sessions that it was exchanged for", function()
+      init({ revoke_reuse = true })
+      local old, new = exchange(login(sid))
+      local same_sid = login(sid)
+      sleep(3)
+
+      local _, ok = open(old)
+      assert.is_nil(ok)
+      _, ok = open(new)
+      assert.is_nil(ok)
+      _, ok = open(same_sid)
+      assert.is_true(ok)
+    end)
+
+    it("is reported for a remember cookie", function()
+      init({ remember = true, remember_cookie_name = remember_cookie_name })
+      local headers = {}
+      session.__set_ngx_header(headers)
+      local s = session.new()
+      s:set_subject("john")
+      assert(s:save())
+      local remember = extract_remember_cookie(headers["Set-Cookie"])
+
+      -- restoring from the remember cookie exchanges it
+      local _, ok = open(nil, remember)
+      assert.is_true(ok)
+      sleep(3)
+
+      local err
+      s, ok, err = open(nil, remember)
+      assert.is_nil(ok)
+      assert.equals("session reused", err)
+      assert.is_true(s:is_reused())
+      assert.equals("john", s:get_reused().subject)
+    end)
+  end)
+end
+
+
+describe("revoke_reuse", function()
+  it("turns on exchange_once", function()
+    session.init({ cookie_name = cookie_name, revocation = "shm", shm = storages.config("shm", "sessions") })
+    local s = session.new({ revoke_reuse = true })
+    assert.is_true(s.exchange_once)
+  end)
+
+  it("requires cookie sessions", function()
+    assert.has_error(function()
+      session.new({ storage = "shm", revoke_reuse = true })
+    end, "revoke_reuse requires cookie sessions")
   end)
 end)
 
