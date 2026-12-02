@@ -151,7 +151,9 @@ local DEFAULT_REVOCATION_CACHE_TTL
 local DEFAULT_REVOCATION_ERROR_CACHE_TTL
 local DEFAULT_STORAGE_CACHE_TTL
 local DEFAULT_STORAGE_CACHE_SIZE
+local DEFAULT_REVOCATION_ID
 local DEFAULT_EXCHANGE_ONCE
+local DEFAULT_REUSE_DETECTION
 
 
 local DUMMY_META = {}
@@ -390,6 +392,7 @@ end
 -- that earlier versions write and read.
 local REVOCATION_MARK = "1"
 local REVOCATION_CACHE
+local REVOCATION_ERROR_CACHE
 
 
 -- Worker-local cache of the session data read from (or written to) the storage
@@ -442,29 +445,25 @@ local function check_cached_session(storage, cookie_name, key, meta, current_tim
 end
 
 
-local function get_revocation_cache_key(cookie_name, key)
-  return cookie_name .. ":" .. key
+local function get_revocation_cache_key(self, cookie_name, key)
+  return self.revocation_id .. "\0" .. cookie_name .. ":" .. key
 end
 
 
--- revocation storage errors are cached apart for each fail mode, so that an error
--- cached as not revoked in open fail mode is not used in closed fail mode
-local function get_revocation_error_cache_key(self, cookie_name, key)
-  return cookie_name .. ":" .. key .. ":" .. self.revocation_fail_mode
-end
-
-
+-- Store errors have their own cache, so an outage cannot evict the lookups, and
+-- are kept per fail mode, so one policy never reads the other's result.
 local function revocation_cache_get(self, cookie_name, key)
   if not REVOCATION_CACHE then
     return
   end
 
-  local value = REVOCATION_CACHE:get(get_revocation_cache_key(cookie_name, key))
+  local cache_key = get_revocation_cache_key(self, cookie_name, key)
+  local value = REVOCATION_CACHE:get(cache_key)
   if value ~= nil then
     return value
   end
 
-  value = REVOCATION_CACHE:get(get_revocation_error_cache_key(self, cookie_name, key))
+  value = REVOCATION_ERROR_CACHE:get(cache_key .. ":" .. self.revocation_fail_mode)
   if value == false then
     return false
   end
@@ -475,9 +474,12 @@ local function revocation_cache_get(self, cookie_name, key)
 end
 
 
-local function revocation_cache_set(cookie_name, key, value, ttl)
+local function revocation_cache_set(self, cookie_name, key, value, ttl)
   if REVOCATION_CACHE then
-    REVOCATION_CACHE:set(get_revocation_cache_key(cookie_name, key), value, ttl)
+    local cache_key = get_revocation_cache_key(self, cookie_name, key)
+    REVOCATION_ERROR_CACHE:delete(cache_key .. ":open")
+    REVOCATION_ERROR_CACHE:delete(cache_key .. ":closed")
+    REVOCATION_CACHE:set(cache_key, value, ttl)
   end
 end
 
@@ -485,8 +487,9 @@ end
 local function revocation_error_cache_set(self, cookie_name, key, value, ttl)
   if REVOCATION_CACHE then
     -- the state in the revocation storage is not known after an error
-    REVOCATION_CACHE:delete(get_revocation_cache_key(cookie_name, key))
-    REVOCATION_CACHE:set(get_revocation_error_cache_key(self, cookie_name, key), value, ttl)
+    local cache_key = get_revocation_cache_key(self, cookie_name, key)
+    REVOCATION_CACHE:delete(cache_key)
+    REVOCATION_ERROR_CACHE:set(cache_key .. ":" .. self.revocation_fail_mode, value, ttl)
   end
 end
 
@@ -586,7 +589,7 @@ end
 local function cache_revoked(self, cookie_name, key)
   local cache_ttl = self.revocation_cache_ttl
   if cache_ttl > 0 then
-    revocation_cache_set(cookie_name, key, true, cache_ttl)
+    revocation_cache_set(self, cookie_name, key, true, cache_ttl)
   end
 end
 
@@ -602,12 +605,19 @@ end
 -- @treturn string error message
 local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl, metadata)
   local storage = self.storage
+
+  -- Follow the chain first, and revoke it from its end back to the session, so
+  -- that a failure part of the way leaves the record of the session in place and
+  -- a retry finds the rest of the chain again.
+  local path = {}
+  local done = false
   for _ = 1, EXCHANGE_MAX_HOPS do
     local record_key, err = get_exchange_record_key(self, key)
     if not record_key then
       return nil, err
     end
 
+    -- the end of the chain is claimed first, so it cannot be exchanged anymore
     local added, err = store:add(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
     if added == nil then
       return nil, err
@@ -618,7 +628,8 @@ local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl
         cache_revoked(self, cookie_name, key)
       end
 
-      return true
+      done = true
+      break
     end
 
     local value, err = store:get(cookie_name, record_key, current_time)
@@ -627,7 +638,8 @@ local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl
         log(WARN, "[session] ", errmsg(err, "unable to read session exchange"))
       end
 
-      return true
+      done = true
+      break
     end
 
     local revoked_at, successor = parse_revocation(value)
@@ -637,39 +649,44 @@ local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl
         cache_revoked(self, cookie_name, key)
       end
 
-      return true
+      done = true
+      break
     end
 
-    -- revoke the exchanged session now (or replace an invalid record)
-    local ok, err = store:set(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
-    if not ok then
-      return nil, err
-    end
-
+    -- an exchanged session, or an invalid record to replace
+    path[#path + 1] = { key = key, record_key = record_key, successor = successor }
     if not successor then
-      if not storage then
-        cache_revoked(self, cookie_name, key)
-      end
-
-      return true
-    end
-
-    if storage then
-      ok, err = store:delete(cookie_name, successor, current_time, metadata)
-      if not ok then
-        return nil, errmsg(err, "unable to destroy exchanged session")
-      end
-
-      storage_cache_delete(cookie_name, successor)
-
-    else
-      cache_revoked(self, cookie_name, key)
+      done = true
+      break
     end
 
     key = successor
   end
 
-  log(WARN, "[session] session exchange chain exceeded ", EXCHANGE_MAX_HOPS, " hops")
+  if not done then
+    log(WARN, "[session] session exchange chain exceeded ", EXCHANGE_MAX_HOPS, " hops")
+  end
+
+  for i = #path, 1, -1 do
+    local step = path[i]
+    if storage and step.successor then
+      local ok, err = store:delete(cookie_name, step.successor, current_time, metadata)
+      if not ok then
+        return nil, errmsg(err, "unable to destroy exchanged session")
+      end
+
+      storage_cache_delete(cookie_name, step.successor)
+    end
+
+    local ok, err = store:set(cookie_name, step.record_key, REVOCATION_MARK, ttl, current_time)
+    if not ok then
+      return nil, err
+    end
+
+    if not storage then
+      cache_revoked(self, cookie_name, step.key)
+    end
+  end
 
   return true
 end
@@ -713,7 +730,8 @@ local function is_session_exchanged(self)
 end
 
 
--- returns `true` as the fourth value when the result is from the cache, and
+-- returns `true` as the fourth value when the result is from the cache, `true` as
+-- the fifth when an exchanged session is presented after its stale ttl, and
 -- reads the revocation storage when called with `skip_cache`
 local function is_session_revoked(self, sid, cookie_name, skip_cache)
   if self.storage or not sid then
@@ -748,15 +766,16 @@ local function is_session_revoked(self, sid, cookie_name, skip_cache)
         return false, nil, true, true
       end
 
-      return true, nil, nil, true
+      -- an exchanged session that is presented after its stale ttl
+      return true, nil, nil, true, true
     end
   end
 
   local current_time = time()
   local data, err = revocation:get(cookie_name, key, current_time)
-  local revoked_at
+  local revoked_at, successor
   if data and not err then
-    revoked_at = parse_revocation(data)
+    revoked_at, successor = parse_revocation(data)
     if not revoked_at then
       err = "invalid revocation record"
     end
@@ -782,18 +801,22 @@ local function is_session_revoked(self, sid, cookie_name, skip_cache)
   if revoked_at and current_time < revoked_at then
     -- exchanged session that can still be read
     if cache_ttl > 0 then
-      revocation_cache_set(cookie_name, key, revoked_at, cache_ttl)
+      revocation_cache_set(self, cookie_name, key, revoked_at, cache_ttl)
     end
 
     return false, nil, true
   end
 
   local revoked = revoked_at ~= nil
-  if cache_ttl > 0 then
-    revocation_cache_set(cookie_name, key, revoked, cache_ttl)
+
+  -- an exchanged session that is presented after its stale ttl is not cached as
+  -- revoked, so that every request tries again to revoke the chain, until it is
+  local reused = revoked and successor ~= nil
+  if cache_ttl > 0 and not reused then
+    revocation_cache_set(self, cookie_name, key, revoked, cache_ttl)
   end
 
-  return revoked, nil
+  return revoked, nil, nil, nil, reused
 end
 
 
@@ -861,7 +884,7 @@ local function mark_session_revoked(self, remember, meta)
 
   local cache_ttl = self.revocation_cache_ttl
   if cache_ttl > 0 then
-    revocation_cache_set(cookie_name, key, true, cache_ttl)
+    revocation_cache_set(self, cookie_name, key, true, cache_ttl)
   end
 
   return true
@@ -1211,11 +1234,35 @@ local function open(self, remember, meta_only)
     end
   end
 
-  local revoked, err, stale, cached = is_session_revoked(self, sid, cookie_name)
+  local revoked, err, stale, cached, reused = is_session_revoked(self, sid, cookie_name)
   if err then
     return nil, err
   end
   if revoked then
+    if reused and self.reuse_detection then
+      -- a session that was exchanged is used again after its stale ttl: it was
+      -- copied, so every session exchanged from it is revoked too
+      local reuse_key, reuse_err = self.hash_storage_key(sid)
+      if not reuse_key then
+        return nil, reuse_err
+      end
+
+      log(WARN, "[session] an exchanged session was used again, revoking the sessions exchanged from it")
+
+      -- the record covers the whole rolling window of the login, as with logout
+      local reuse_ttl = get_store_ttl(self, remember, current_time, creation_time) + self.stale_ttl
+      local ok, revoke_err = revoke_exchanges(self, self.revocation, cookie_name, reuse_key, current_time, reuse_ttl)
+      if not ok then
+        -- in open mode the request is rejected anyway
+        ok, revoke_err = handle_revocation_error(self, revoke_err, "unable to revoke reused session")
+        if not ok then
+          return nil, revoke_err
+        end
+      end
+
+      return nil, "session reused"
+    end
+
     return nil, "session revoked"
   end
 
@@ -1739,7 +1786,7 @@ local function save(self, state, remember)
         return nil, STALE_ERROR, true
 
       elseif self.revocation_cache_ttl > 0 then
-        revocation_cache_set(cookie_name, old_key, current_time + self.stale_ttl, self.revocation_cache_ttl)
+        revocation_cache_set(self, cookie_name, old_key, current_time + self.stale_ttl, self.revocation_cache_ttl)
       end
     end
 
@@ -3107,7 +3154,8 @@ local session = {
 -- @field revocation Storage used for cookie session revocation records, use `nil` or `false` to disable, `"dshm"`, `"file"`, `"memcached"`, `"mysql"`, `"postgres"`, `"redis"`, or `"shm"`, a custom storage module name, or a storage `table` with set and get methods (defaults to `nil`)
 -- @field revocation_fail_mode Behavior when the revocation store is unreachable, use `"open"` (treat as not revoked) or `"closed"` (reject the session) (defaults to `"open"`)
 -- @field revocation_cache_ttl Worker-local TTL for successful revocation lookups (`true`/`false`); `0` disables (defaults to `5`) (in seconds)
--- @field revocation_error_cache_ttl Worker-local TTL for revocation store errors; `0` disables (defaults to `5`) (in seconds)
+-- @field revocation_error_cache_ttl Worker-local TTL for revocation store errors, kept per `revocation_fail_mode`; `0` disables (defaults to `5`) (in seconds)
+-- @field reuse_detection Needs `exchange_once`, and applies to cookie sessions. When an exchanged session is presented after `stale_ttl`, it is a copy (the user lost the new cookie, or someone else holds the old one), so every session exchanged from it is revoked, and the cookie of whoever saved first stops working too (defaults to `false`)
 -- @field dshm Configuration for dshm storage, e.g. `{ prefix = "sessions" }`
 -- @field file Configuration for file storage, e.g. `{ path = "/tmp", suffix = "session" }`
 -- @field memcached Configuration for memcached storage, e.g. `{ prefix = "sessions" }`
@@ -3251,6 +3299,9 @@ local function opt(configuration, name, default)
     elseif name == "exchange_once" then
       assert(type(value) == "boolean", "invalid exchange once")
 
+    elseif name == "reuse_detection" then
+      assert(type(value) == "boolean", "invalid reuse detection")
+
     elseif name == "storage_cache_ttl" then
       assert(type(value) == "number" and value >= 0, "invalid storage cache ttl")
 
@@ -3306,7 +3357,9 @@ function session.init(configuration)
   DEFAULT_REVOCATION_FAIL_MODE       = opt(configuration, "revocation_fail_mode", "open")
   DEFAULT_REVOCATION_CACHE_TTL       = opt(configuration, "revocation_cache_ttl", 5)
   DEFAULT_REVOCATION_ERROR_CACHE_TTL = opt(configuration, "revocation_error_cache_ttl", 5)
+  DEFAULT_REVOCATION_ID              = configuration and not DEFAULT_STORAGE and utils.get_revocation_id(configuration.revocation, configuration) or nil
   DEFAULT_EXCHANGE_ONCE              = opt(configuration, "exchange_once", false)
+  DEFAULT_REUSE_DETECTION            = opt(configuration, "reuse_detection", false)
   DEFAULT_STORAGE_CACHE_TTL          = opt(configuration, "storage_cache_ttl", 0)
   DEFAULT_STORAGE_CACHE_SIZE         = opt(configuration, "storage_cache_size", 1024)
 end
@@ -3371,6 +3424,7 @@ function session.new(configuration)
   local revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl",       DEFAULT_REVOCATION_CACHE_TTL)
   local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULT_REVOCATION_ERROR_CACHE_TTL)
   local exchange_once              = opt(configuration, "exchange_once",              DEFAULT_EXCHANGE_ONCE)
+  local reuse_detection            = opt(configuration, "reuse_detection",            DEFAULT_REUSE_DETECTION)
   local storage_cache_ttl          = opt(configuration, "storage_cache_ttl",          DEFAULT_STORAGE_CACHE_TTL)
   local storage_cache_size         = opt(configuration, "storage_cache_size",         DEFAULT_STORAGE_CACHE_SIZE)
 
@@ -3392,6 +3446,21 @@ function session.new(configuration)
     else
       assert(revocation, "exchange_once requires a session storage or a session revocation storage")
       assert(type(revocation.add) == "function", "session revocation storage does not implement add")
+    end
+  end
+
+  if reuse_detection then
+    assert(exchange_once, "reuse_detection requires exchange_once")
+  end
+
+  local revocation_id
+  if revocation then
+    local configured = configuration and configuration.revocation
+    if configured == nil then
+      revocation_id = DEFAULT_REVOCATION_ID
+
+    else
+      revocation_id = utils.get_revocation_id(configured, configuration)
     end
   end
 
@@ -3447,7 +3516,8 @@ function session.new(configuration)
   local cookie_flags = FLAGS_BUFFER:get()
 
   if REVOCATION_CACHE == nil and revocation and (revocation_cache_ttl > 0 or revocation_error_cache_ttl > 0) then
-    REVOCATION_CACHE = assert(require("resty.lrucache").new(1024))
+    REVOCATION_CACHE = assert(require("resty.lrucache").new(utils.get_revocation_cache_size("session_revocation_cache_size")))
+    REVOCATION_ERROR_CACHE = assert(require("resty.lrucache").new(utils.get_revocation_cache_size("session_revocation_error_cache_size")))
   end
 
   local self = setmetatable({
@@ -3474,7 +3544,9 @@ function session.new(configuration)
     revocation_fail_mode       = revocation_fail_mode,
     revocation_cache_ttl       = revocation_cache_ttl,
     revocation_error_cache_ttl = revocation_error_cache_ttl,
+    revocation_id              = revocation_id,
     exchange_once              = exchange_once,
+    reuse_detection            = reuse_detection,
     storage_cache_ttl          = storage_cache_ttl,
     ikm                        = ikm,
     ikm_fallbacks              = ikm_fallbacks,

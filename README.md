@@ -340,7 +340,8 @@ Here are the possible session configuration options:
 | `revocation`                |    `nil`     | Storage used for cookie session revocation records. Use `nil` or `false` to disable, a storage name such as `"shm"`, `"redis"`, `"mysql"`, or `"postgres"`, a custom storage module name, or a storage `table` with `set`/`get` methods.                                                                |
 | `revocation_fail_mode`          |   `"open"`   | Behavior when the revocation store is unreachable, use `"open"` (treat as not revoked) or `"closed"` (reject the session).                                                                                                                                                                           |
 | `revocation_cache_ttl`          |     `5`      | Worker-local cache TTL for successful revocation lookups (`true`/`false`) (in seconds). Set to `0` to disable. This is the maximum stale window before a worker observes a revocation written elsewhere.                                                                                             |
-| `revocation_error_cache_ttl`    |     `5`      | Worker-local cache TTL for revocation store errors (in seconds). Set to `0` to disable. `"open"` caches not-revoked; `"closed"` caches the error.                                                                                                                                                  |
+| `revocation_error_cache_ttl`    |     `5`      | Worker-local cache TTL for revocation store errors (in seconds), kept apart for each fail mode. Set to `0` to disable. `"open"` caches not-revoked; `"closed"` caches the error.                                                                                                                 |
+| `reuse_detection`               |   `false`    | Needs `exchange_once`, and applies to cookie sessions. An exchanged session that is presented after `stale_ttl` is a copy, so every session exchanged from it is revoked. See [Reuse Detection](#reuse-detection).                                                                                  |
 | `dshm`                      |    `nil`     | Configuration for dshm storage, e.g. `{ prefix = "sessions" }` (see below)                                                                                                                                                                                                                           |
 | `file`                      |    `nil`     | Configuration for file storage, e.g. `{ path = "/tmp", suffix = "session" }` (see below)                                                                                                                                                                                                             |
 | `memcached`                 |    `nil`     | Configuration for memcached storage, e.g. `{ prefix = "sessions" }` (see below)                                                                                                                                                                                                                      |
@@ -378,6 +379,25 @@ A successful lookup (`true`/`false`) is cached for `revocation_cache_ttl`
 seconds. Store unavailability is cached for `revocation_error_cache_ttl`
 seconds: `"open"` caches not-revoked, and `"closed"` caches the error, so a
 burst of requests does not retry the store on every lookup.
+
+Lookups and store errors are cached separately in each worker, up to 1024
+entries each. Change the sizes with the nginx variables
+`$session_revocation_cache_size` and `$session_revocation_error_cache_size`, for
+example with a `map` in the `http` block. Each worker reads them once, so a change
+needs a reload; invalid values are ignored with a warning.
+
+```nginx
+map $host $session_revocation_cache_size {
+  default 4096;
+}
+```
+
+Cache entries are kept per revocation storage, identified by its settings: equal
+settings share entries, different settings never do. Functions and other values
+JSON cannot encode are left out, so a custom storage table needs a plain field,
+such as a name, that tells it apart. The settings are encoded with cjson, which
+needs `encode_sort_keys` and `encode_skip_unsupported_value_types` (OpenResty
+1.31.8.1 or later); without them, configuring revocation raises an error.
 
 A session revoked on another worker or server can still be read and touched
 until the cached lookup expires, but when a session that was opened with a
@@ -517,11 +537,10 @@ Things to be aware of:
   itself always checks the storage.
 - The record stores absolute times, so the clocks of the servers need to be
   roughly in sync.
-- `exchange_once` does not protect against a stolen cookie. If someone saves a
-  stolen cookie first, the cookie of the user becomes stale. A logout with it
-  revokes the sessions that it was exchanged for only until `stale_ttl` passes,
-  as after that the old session cannot be opened anymore. The sessions of the
-  stolen cookie then stay valid until they time out.
+- `exchange_once` alone does not protect against a stolen cookie. If someone
+  saves a stolen cookie first, the cookie of the user becomes stale, and a
+  logout with it revokes the sessions that it was exchanged for only until
+  `stale_ttl` passes. See [Reuse Detection](#reuse-detection).
 
 ```lua
 require("resty.session").init({
@@ -537,6 +556,49 @@ require("resty.session").init({
 })
 ```
 
+
+### Reuse Detection
+
+With `exchange_once = true` and `reuse_detection = true`, a cookie session that
+is presented again after `stale_ttl` has passed is treated as a copy: the user
+lost the response that carried the new cookie, or someone else holds the old
+cookie. Either way, every session that was exchanged from it is revoked too, by
+following the exchange records, and the request is rejected with
+`"session reused"`.
+
+This closes the stolen cookie case. If someone saves a stolen cookie first, the
+user's cookie becomes stale, and the first time it is presented after
+`stale_ttl`, the sessions of the thief are revoked, without a logout and without
+the user noticing anything but having to log in again. A worker that has cached
+the thief's session accepts it for up to `revocation_cache_ttl` seconds more.
+
+Revoking works from the end of the chain back to the presented session, and the
+record of the presented session is replaced last, so when the revocation store
+fails part of the way (`revocation_fail_mode = "closed"` returns the error), the
+next request with the same cookie finds the rest of the chain again. The same
+order is used by `session:destroy`.
+
+Things to be aware of:
+
+- A user whose cookie arrives after `stale_ttl` for a harmless reason, such as a
+  response that never reached the browser, loses the session and has to log in
+  again. Use a longer `stale_ttl` for applications that send many requests at the
+  same time.
+- It applies to cookie sessions only. Server-side storage sessions are removed
+  from the storage `stale_ttl` after they are exchanged, so a reused one cannot
+  be opened.
+- A copy that is saved within `stale_ttl` of the user's save, and so is still
+  readable, is not detected: both chains stay valid until one of the cookies is
+  reused after that time, or a logout reaches them.
+
+```lua
+require("resty.session").init({
+  storage = "cookie",
+  revocation = "redis",
+  exchange_once = true,
+  reuse_detection = true,
+})
+```
 
 ## Running on Several Servers
 

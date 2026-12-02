@@ -1,0 +1,262 @@
+local session = require "resty.session"
+
+
+local before_each = before_each
+local describe = describe
+local assert = assert
+local pairs = pairs
+local ipairs = ipairs
+local type = type
+local it = it
+
+
+local cookie_name = "reuse_cookie"
+
+
+local function extract_cookie(cookies)
+  if type(cookies) == "table" then
+    for _, v in ipairs(cookies) do
+      local m = ngx.re.match(v, cookie_name .. "=([\\w-]+);")
+      if m then
+        return m[1]
+      end
+    end
+    return nil
+  end
+
+  local m = cookies and ngx.re.match(cookies, cookie_name .. "=([\\w-]+);")
+  return m and m[1] or nil
+end
+
+
+describe("session: reuse detection", function()
+  local records
+  local fail_sets
+  local sets
+
+  -- a revocation storage that keeps its records in a table
+  local store = {
+    get = function(_, _, key)
+      return records[key]
+    end,
+    set = function(_, _, key, value)
+      sets = sets + 1
+      if fail_sets and sets >= fail_sets then
+        return nil, "connection refused"
+      end
+      records[key] = value
+      return true
+    end,
+    add = function(_, _, key, value)
+      if records[key] then
+        return false
+      end
+      records[key] = value
+      return true
+    end,
+  }
+
+  local function initialize(overrides)
+    records = {}
+    fail_sets = nil
+    sets = 0
+    local conf = {
+      cookie_name = cookie_name,
+      storage = "cookie",
+      revocation = store,
+      revocation_cache_ttl = 0,
+      revocation_error_cache_ttl = 0,
+      revocation_fail_mode = "closed",
+      exchange_once = true,
+      reuse_detection = true,
+      stale_ttl = 2,
+    }
+    for k, v in pairs(overrides or {}) do
+      conf[k] = v
+    end
+    session.init(conf)
+  end
+
+  local function open(cookie)
+    session.__set_ngx_var({
+      ["cookie_" .. cookie_name] = cookie,
+    })
+    local s = session.new()
+    local ok, err = s:open()
+    if not ok then
+      s:close()
+      return nil, err
+    end
+    return s
+  end
+
+  local function login()
+    local cookies = {}
+    session.__set_ngx_header(cookies)
+    local s = session.new()
+    s:set("key", "value")
+    assert(s:save())
+    s:close()
+    return extract_cookie(cookies["Set-Cookie"])
+  end
+
+  -- what a refresh does: open the cookie and save it under a new session id
+  local function rotate(cookie)
+    local s = assert(open(cookie))
+    local cookies = {}
+    session.__set_ngx_header(cookies)
+    assert(s:save())
+    s:close()
+    local rotated = extract_cookie(cookies["Set-Cookie"])
+    assert.not_equals(cookie, rotated)
+    return rotated
+  end
+
+  -- stale ttl passes: every exchanged session is now past the time it could be read
+  local function pass_stale_ttl()
+    for key, value in pairs(records) do
+      local successor = value:match("^%d+:(.+)$")
+      if successor then
+        records[key] = "1:" .. successor
+      end
+    end
+  end
+
+  local function assert_rejected(cookie, message)
+    local s, err = open(cookie)
+    assert.is_nil(s)
+    assert.equals(message, err)
+  end
+
+  before_each(function()
+    initialize()
+  end)
+
+  it("revokes the sessions of whoever saved first when the original cookie is used after stale ttl", function()
+    local original = login()
+    local thief = rotate(original)
+
+    pass_stale_ttl()
+
+    assert_rejected(original, "session reused")
+    assert_rejected(thief, "session revoked")
+  end)
+
+  it("revokes the whole chain of exchanges", function()
+    local original = login()
+    local second = rotate(original)
+    local third = rotate(second)
+    local fourth = rotate(third)
+
+    pass_stale_ttl()
+
+    assert_rejected(original, "session reused")
+    assert_rejected(second, "session revoked")
+    assert_rejected(third, "session revoked")
+    assert_rejected(fourth, "session revoked")
+  end)
+
+  it("revokes the user's session when a copy of an old cookie is used later", function()
+    local original = login()
+    local user = rotate(original)
+
+    pass_stale_ttl()
+
+    -- the copy can be used only within stale ttl, and this one comes later
+    assert_rejected(original, "session reused")
+    assert_rejected(user, "session revoked")
+  end)
+
+  it("keeps the exchanged session readable within stale ttl without revoking anything", function()
+    local original = login()
+    local rotated = rotate(original)
+
+    local s = assert(open(original))
+    assert.equals("value", s:get("key"))
+    s:close()
+
+    s = assert(open(rotated))
+    assert.equals("value", s:get("key"))
+    s:close()
+  end)
+
+  it("keeps another login usable", function()
+    local original = login()
+    rotate(original)
+    local other = login()
+
+    pass_stale_ttl()
+    assert_rejected(original, "session reused")
+
+    local s = assert(open(other))
+    assert.equals("value", s:get("key"))
+    s:close()
+  end)
+
+  it("revokes the chain again until it is revoked when the store failed", function()
+    local original = login()
+    local second = rotate(original)
+    local third = rotate(second)
+
+    pass_stale_ttl()
+
+    -- the first write after the end of the chain fails, the record of the
+    -- original session is written last
+    fail_sets = sets + 2
+    local s, err = open(original)
+    assert.is_nil(s)
+    assert.equals("unable to revoke reused session (connection refused)", err)
+
+    -- the original session still points to its successor, so a retry finds it
+    local still_exchanged = 0
+    for _, value in pairs(records) do
+      if value:match("^%d+:.+$") then
+        still_exchanged = still_exchanged + 1
+      end
+    end
+    assert.is_true(still_exchanged >= 1)
+
+    fail_sets = nil
+    assert_rejected(original, "session reused")
+    assert_rejected(second, "session revoked")
+    assert_rejected(third, "session revoked")
+  end)
+
+  it("rejects the cookie in open fail mode when the store fails", function()
+    initialize({ revocation_fail_mode = "open" })
+    local original = login()
+    rotate(original)
+
+    pass_stale_ttl()
+    fail_sets = sets + 1
+
+    assert_rejected(original, "session reused")
+  end)
+
+  it("revokes only the exchanged session when reuse detection is disabled", function()
+    initialize({ reuse_detection = false })
+    local original = login()
+    local rotated = rotate(original)
+
+    pass_stale_ttl()
+
+    assert_rejected(original, "session revoked")
+
+    local s = assert(open(rotated))
+    assert.equals("value", s:get("key"))
+    s:close()
+  end)
+
+  it("requires exchange once", function()
+    session.init({
+      cookie_name = cookie_name,
+      storage = "cookie",
+      revocation = store,
+      reuse_detection = true,
+    })
+
+    assert.has_error(function()
+      session.new()
+    end, "reuse_detection requires exchange_once")
+  end)
+end)

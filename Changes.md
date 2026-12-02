@@ -2,6 +2,22 @@
 
 All notable changes to `lua-resty-session` will be documented in this file.
 
+## [Unreleased]
+### Added
+- feat(session): `reuse_detection` option (with `exchange_once`, for cookie sessions): an exchanged
+  session that is presented after `stale_ttl` is a copy, so the sessions exchanged from it are
+  revoked too (the request is rejected with `session reused`)
+- feat(session): the sizes of the worker-local revocation caches are set with the nginx variables
+  `$session_revocation_cache_size` and `$session_revocation_error_cache_size` (default 1024)
+- feat(utils): `config_fingerprint`, `get_storage_settings`, `get_revocation_id`, and
+  `get_revocation_cache_size`
+
+### Changed
+- the revocation cache keeps its entries per revocation storage, identified by its settings (needs
+  a cjson with `encode_sort_keys`, from OpenResty 1.31.8.1), and store errors have a cache of their own
+- the revocation of a chain of exchanges (`session:destroy`, reuse detection) writes from the end of
+  the chain back to the session, so that a failure part of the way can be retried
+
 ## [4.4.0] - 2026-12-01
 ### Added
 - feat(session): `exchange_once` option to save (exchange) a session only once, for

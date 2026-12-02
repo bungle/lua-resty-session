@@ -202,6 +202,105 @@ describe("Testing utils", function()
     end)
   end)
 
+  describe("config_fingerprint", function()
+    local config_fingerprint = utils.config_fingerprint
+
+    it("gives equal settings the same fingerprint, whichever table they come from", function()
+      local one = config_fingerprint({ host = "127.0.0.1", port = 6379, nodes = { { ip = "a" }, { ip = "b" } } })
+      local two = config_fingerprint({ nodes = { { ip = "a" }, { ip = "b" } }, port = 6379, host = "127.0.0.1" })
+
+      assert.is_string(one)
+      assert.equal(one, two)
+    end)
+
+    it("tells different settings apart", function()
+      local base = config_fingerprint({ host = "127.0.0.1", port = 6379 })
+
+      assert.not_equal(base, config_fingerprint({ host = "127.0.0.1", port = 6380 }))
+      assert.not_equal(base, config_fingerprint({ host = "127.0.0.2", port = 6379 }))
+      assert.not_equal(base, config_fingerprint({ host = "127.0.0.1", port = "6379" }))
+      assert.not_equal(base, config_fingerprint({ host = "127.0.0.1", port = 6379, ssl = false }))
+      assert.not_equal(config_fingerprint({ list = { "a", "b" } }), config_fingerprint({ list = { "b", "a" } }))
+      -- a value cannot be moved from one key to the next
+      assert.not_equal(config_fingerprint({ a = "bc" }), config_fingerprint({ ab = "c" }))
+    end)
+
+    it("leaves out values that are not settings, at any depth", function()
+      local plain = config_fingerprint({ host = "127.0.0.1", nested = { port = 6379 } })
+      local with_values = config_fingerprint({
+        host = "127.0.0.1",
+        get = function() end,
+        nested = { port = 6379, set = function() end },
+      })
+
+      assert.equal(plain, with_values)
+    end)
+
+    it("raises an error when cjson cannot sort keys", function()
+      local utils_module = package.loaded["resty.session.utils"]
+      local cjson_module = package.loaded["cjson.safe"]
+      finally(function()
+        package.loaded["resty.session.utils"] = utils_module
+        package.loaded["cjson.safe"] = cjson_module
+      end)
+
+      -- a cjson without encode_sort_keys, as in older OpenResty releases
+      package.loaded["cjson.safe"] = {
+        new = function()
+          return { encode = function() return "{}" end }
+        end,
+      }
+      package.loaded["resty.session.utils"] = nil
+      local fresh = require("resty.session.utils")
+
+      local ok, err = pcall(fresh.config_fingerprint, { host = "127.0.0.1" })
+      assert.is_false(ok)
+      assert.matches("encode_sort_keys", err, 1, true)
+    end)
+
+    it("returns an error for a table that refers to itself", function()
+      local configuration = { host = "127.0.0.1" }
+      configuration.self = configuration
+
+      local fingerprint, err = config_fingerprint(configuration)
+      assert.is_nil(fingerprint)
+      assert.is_string(err)
+    end)
+  end)
+
+  describe("get_storage_settings", function()
+    it("gives a storage with two names the first one, and the settings of either", function()
+      local settings = { host = "127.0.0.1" }
+      local preferred = { host = "127.0.0.2" }
+      for _, names in ipairs({ { "memcached", "memcache" }, { "mysql", "mariadb" }, { "postgres", "postgresql" } }) do
+        local name, alias = names[1], names[2]
+        local found_name, found_settings = utils.get_storage_settings(alias, { [alias] = settings })
+        assert.equal(name, found_name)
+        assert.equal(settings, found_settings)
+
+        found_name, found_settings = utils.get_storage_settings(name, { [alias] = settings })
+        assert.equal(name, found_name)
+        assert.equal(settings, found_settings)
+
+        -- the settings of the first name are preferred
+        found_name, found_settings = utils.get_storage_settings(alias, { [name] = preferred, [alias] = settings })
+        assert.equal(name, found_name)
+        assert.equal(preferred, found_settings)
+      end
+    end)
+
+    it("keeps any other name as it is", function()
+      local settings = {}
+      local name, found_settings = utils.get_storage_settings("custom-storage", { ["custom-storage"] = settings })
+      assert.equal("custom-storage", name)
+      assert.equal(settings, found_settings)
+
+      name, found_settings = utils.get_storage_settings("redis")
+      assert.equal("redis", name)
+      assert.is_nil(found_settings)
+    end)
+  end)
+
   describe("load_storage", function()
     -- "dshm" is disabled as it currently cannot be checked by CI
     for _, strategy in ipairs({ "memcached", "mysql", "postgres", "redis" }) do

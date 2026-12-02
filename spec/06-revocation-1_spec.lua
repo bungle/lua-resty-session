@@ -685,3 +685,101 @@ describe("Revocation tests 1 session: revocation cache", function()
     assert.equals("unable to check session revocation (revocation storage down)", err)
   end)
 end)
+
+
+describe("session: revocation cache with a named backend", function()
+  local cookie_name = "named_backend_cookie"
+  local gets
+
+  before_each(function()
+    gets = 0
+    -- a named backend is instantiated again by every session.new
+    package.loaded["counting-revocation"] = {
+      new = function()
+        return {
+          get = function()
+            gets = gets + 1
+          end,
+          set = function()
+            return true
+          end,
+        }
+      end,
+    }
+    session.init({ cookie_name = cookie_name, storage = "cookie" })
+  end)
+
+  -- a new table on every call, like a caller that builds its configuration per request
+  local function configuration(host)
+    return {
+      cookie_name = cookie_name,
+      storage = "cookie",
+      revocation = "counting-revocation",
+      ["counting-revocation"] = { host = host },
+    }
+  end
+
+  local function login(host)
+    local cookies = {}
+    session.__set_ngx_header(cookies)
+    local s = session.new(configuration(host))
+    s:set("test_key", "test_data")
+    assert.is_true(s:save())
+    return extract_cookie(cookie_name, cookies["Set-Cookie"])
+  end
+
+  local function open(cookie, host)
+    session.__set_ngx_var({ ["cookie_" .. cookie_name] = cookie })
+    local s = session.new(configuration(host))
+    local ok, err = s:open()
+    s:close()
+    return ok, err
+  end
+
+  it("shares cache entries between sessions given equal backend settings", function()
+    local cookie = login("redis-a")
+
+    for _ = 1, 3 do
+      assert.is_true(open(cookie, "redis-a"))
+    end
+
+    -- the session id is looked up once
+    assert.equals(1, gets)
+  end)
+
+  it("does not share cache entries between different backend settings", function()
+    local cookie = login("redis-a")
+
+    assert.is_true(open(cookie, "redis-a"))
+    assert.equals(1, gets)
+
+    assert.is_true(open(cookie, "redis-b"))
+    assert.equals(2, gets)
+  end)
+end)
+
+
+describe("session: revocation storage aliases", function()
+  -- building a session does not connect to the storage, so no backend is needed
+  local function revocation_id(configuration)
+    configuration.storage = "cookie"
+    return session.new(configuration).revocation_id
+  end
+
+  it("identifies a storage given by an alias by the settings load_storage reads", function()
+    -- load_storage reads the settings of the first name, or else of the second,
+    -- whichever of the two names is given
+    for _, names in ipairs({ { "memcached", "memcache" }, { "mysql", "mariadb" } }) do
+      local name, alias = names[1], names[2]
+      local one = { host = "127.0.0.1", port = 1 }
+      local other = { host = "127.0.0.1", port = 2 }
+
+      local by_name = revocation_id({ revocation = name, [name] = one })
+      assert.is_string(by_name)
+      assert.equals(by_name, revocation_id({ revocation = alias, [name] = one }))
+      assert.equals(by_name, revocation_id({ revocation = alias, [alias] = one }))
+      assert.equals(by_name, revocation_id({ revocation = name, [alias] = one }))
+      assert.not_equals(by_name, revocation_id({ revocation = alias, [alias] = other }))
+    end
+  end)
+end)
