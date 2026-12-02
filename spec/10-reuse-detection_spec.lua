@@ -363,6 +363,9 @@ describe("session: reuse detection", function()
 
   it("fails the logout when the store cannot be read in closed fail mode", function()
     local original = login()
+    local rotated = rotate(original)
+
+    -- the session was exchanged, so the logout has to read the record to reach the rest of the chain
     local s = assert(open(original))
 
     fail_gets = true
@@ -374,11 +377,13 @@ describe("session: reuse detection", function()
     fail_gets = nil
     assert.is_true(s:destroy())
     assert_rejected(original, "session revoked")
+    assert_rejected(rotated, "session revoked")
   end)
 
   it("lets the logout go on when the store cannot be read in open fail mode", function()
     initialize({ revocation_fail_mode = "open" })
     local original = login()
+    rotate(original)
     local s = assert(open(original))
 
     fail_gets = true
