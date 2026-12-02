@@ -921,6 +921,67 @@ local function get_store_metadata(self)
 end
 
 
+--
+-- Encodes and decodes the session data.
+--
+-- The entries of the session data are `{ data, audience, subject, sid }`.
+-- A missing value before a later one is stored as `false` (instead of a JSON
+-- null), so that older versions, that do not know the later values, read it as
+-- a missing value.
+local encode_data, decode_data do
+  local ENTRY_FIRST = 3 -- subject
+  local ENTRY_LAST  = 4 -- sid
+
+  local function restore_entries(data)
+    for i = 1, #data do
+      local entry = data[i]
+      for j = ENTRY_FIRST, ENTRY_LAST do
+        local value = entry[j]
+        -- `false`, or a JSON null (userdata)
+        if value == false or type(value) == "userdata" then
+          entry[j] = nil
+        end
+      end
+    end
+  end
+
+  encode_data = function(data)
+    for i = 1, #data do
+      local entry = data[i]
+      local last
+      for j = ENTRY_LAST, ENTRY_FIRST + 1, -1 do
+        if entry[j] ~= nil then
+          last = j
+          break
+        end
+      end
+
+      if last then
+        for j = ENTRY_FIRST, last - 1 do
+          if entry[j] == nil then
+            entry[j] = false
+          end
+        end
+      end
+    end
+
+    local json, err = encode_json(data)
+    restore_entries(data)
+    return json, err
+  end
+
+  decode_data = function(json)
+    local data, err = decode_json(json)
+    if not data then
+      return nil, err
+    end
+
+    restore_entries(data)
+    return data
+  end
+end
+
+
 local function get_property(self, name)
   if name == "id" then
     local sid = self.meta.sid
@@ -1356,7 +1417,7 @@ local function open(self, remember, meta_only)
       end
     end
 
-    data, err = decode_json(plaintext)
+    data, err = decode_data(plaintext)
     if not data then
       return nil, errmsg(err, "unable to json decode session data")
     end
@@ -1458,7 +1519,7 @@ local function save(self, state, remember)
       end
     end
 
-    data, err = encode_json(data)
+    data, err = encode_data(data)
     if not data then
       return nil, errmsg(err, "unable to json encode session data")
     end
@@ -2496,6 +2557,44 @@ end
 function metatable:get_subject()
   assert(self.state ~= STATE_CLOSED, "unable to get subject on closed session")
   return self.data[self.data_index][3]
+end
+
+
+---
+-- Set session sid.
+--
+-- The session id given by an identity provider for the current audience, such
+-- as the `sid` claim of OpenID Connect or the `SessionIndex` of SAML. It is not
+-- the id of this session, which is the `id` property of
+-- @{instance:get_property|session:get_property}.
+--
+-- @function instance:set_sid
+-- @tparam string|nil sid identity provider session id (`nil` removes it)
+--
+-- @usage
+-- local session = require("resty.session").new()
+-- session:set_sid(id_token.sid)
+function metatable:set_sid(sid)
+  assert(self.state ~= STATE_CLOSED, "unable to set sid on closed session")
+  assert(sid == nil or type(sid) == "string", "invalid sid")
+  self.data[self.data_index][4] = sid
+end
+
+
+---
+-- Get session sid.
+--
+-- @function instance:get_sid
+-- @treturn string|nil identity provider session id
+--
+-- @usage
+-- local session, err, exists = require("resty.session").open()
+-- if exists then
+--   local sid = session:get_sid()
+-- end
+function metatable:get_sid()
+  assert(self.state ~= STATE_CLOSED, "unable to get sid on closed session")
+  return self.data[self.data_index][4]
 end
 
 
