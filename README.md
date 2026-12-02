@@ -584,7 +584,12 @@ How it works:
 - A session is authenticated when an audience is saved with a subject or a sid
   for the first time, or after `session:set_subject`, `session:set_sid`, or
   `session:set_issuer` changes the value. Sessions saved before `revoke` was
-  enabled count as authenticated when they were created.
+  enabled count as authenticated when they were created. The times are in
+  seconds, so a login in the same second as a revocation of the same subject
+  (or sid) is revoked too.
+- The time of a login that creates the session is the creation time of the
+  session, so it does not grow the cookie. A login to an existing session (a
+  new audience, or a new subject) stores its time (a few bytes).
 - The mark applies to every audience that has the sid (or the subject), and
   only to them: the other audiences of the session stay logged in, and a new
   login to the revoked audience keeps them.
@@ -609,8 +614,8 @@ Costs and things to be aware of:
   the lookups of storage sessions like the session data (`storage_cache_ttl`).
   The worker that revokes sees the revocation right away, the other workers
   and servers within the cache ttl.
-- The times of the marks are in milliseconds and come from the server that
-  writes them, so the clocks of the servers need to be in sync.
+- The times of the marks come from the server that writes them, so the clocks
+  of the servers need to be in sync.
 - Older versions of this library do not check the marks, so during a rolling
   upgrade the servers that are not upgraded yet still accept revoked sessions.
 

@@ -52,14 +52,14 @@ location = /test {
 
     local function get(uri)
       ngx.print(ngx.location.capture(uri).body)
-      -- the revocations are compared in milliseconds
-      ngx.sleep(0.002)
     end
 
     login()
     get("/me")
     get("/backchannel-logout")
     get("/me")
+    -- a login in the same second as the revocation is revoked too
+    ngx.sleep(1)
     login()
     get("/me")
   }
