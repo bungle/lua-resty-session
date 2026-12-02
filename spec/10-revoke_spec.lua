@@ -214,6 +214,37 @@ for _, st in ipairs(storages.names) do
         assert.is_nil(ok)
       end)
 
+      it("does not copy a revoked audience to a new remember cookie", function()
+        load_session()
+        local cookies = login({ subject = john }, { audience = "a1" })
+        local s = open(cookies, { audience = "a2" })
+        s:set_subject(jane)
+        cookies = assert(save(s))
+
+        assert.is_true(revoke({ subject = john }))
+
+        -- remember is turned on through the other audience
+        local ok
+        s, ok = open(cookies, { audience = "a2" })
+        assert.is_true(ok)
+        s:set_remember(true)
+        cookies = assert(save(s))
+        assert.is_string(cookies.remember)
+
+        -- without the revocation (e.g. when it has expired), neither cookie has
+        -- the revoked audience
+        load_session({ revoke = false })
+        local _, err
+        _, ok, err = open({ session = cookies.session }, { audience = "a1" })
+        assert.is_nil(ok)
+        assert.equals("missing session audience", err)
+        _, ok = open({ remember = cookies.remember }, { audience = "a1", remember = true })
+        assert.is_nil(ok)
+        s, ok = open({ remember = cookies.remember }, { audience = "a2", remember = true })
+        assert.is_true(ok)
+        assert.equals(jane, s:get_subject())
+      end)
+
       it("keeps the authentication time through a remember restore", function()
         load_session()
         local cookies = login({ subject = john }, { remember = true })

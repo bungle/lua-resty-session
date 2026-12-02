@@ -603,7 +603,13 @@ How it works:
   size (e.g. MySQL).
 - The mark is kept as long as the revoked sessions could live: the longer of
   `absolute_timeout` and `remember_absolute_timeout`, plus `stale_ttl`. When
-  either absolute timeout is `0`, give the time with `ttl`.
+  either absolute timeout is `0`, give the time with `ttl`. The time the marks
+  are kept is what decides how much they take in the storage: an application
+  that does not use remember cookies can give `ttl = absolute_timeout`.
+- A request checks only its own audience, so before the audiences of a session
+  are copied to a new remember cookie, the other audiences are checked too (one
+  lookup for each, when a remember cookie is created), and the revoked ones are
+  dropped.
 
 Costs and things to be aware of:
 
