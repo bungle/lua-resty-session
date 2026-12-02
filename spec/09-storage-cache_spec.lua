@@ -137,12 +137,13 @@ describe("Storage cache", function()
     local s = assert(open(cookie))
     local cookie2 = assert(save(s))
     assert.is_not_equal(cookie, cookie2)
+    assert.equals(1, storage.gets) -- the save checks that the session still exists
 
     assert(open(cookie2))
-    assert.equals(0, storage.gets)
+    assert.equals(1, storage.gets)
 
     assert(open(cookie)) -- still in the storage until stale ttl passes
-    assert.equals(1, storage.gets)
+    assert.equals(2, storage.gets)
   end)
 
   it("removes a destroyed session from the cache", function()
@@ -166,18 +167,22 @@ describe("Storage cache", function()
     assert.is_true(s.info:save())
 
     assert.equals("info_value", assert(open(cookie)).info:get("info_key"))
-    assert.equals(0, storage.gets)
+    assert.equals(1, storage.gets) -- the info save checks that the session still exists
   end)
+
+  -- another worker destroys the session: only the storage changes
+  local function destroy_elsewhere(cookie)
+    local header = utils.decode_base64url(cookie:sub(1, 110))
+    local key = utils.encode_base64url(header:sub(4, 35))
+    assert(storage:delete(cookie_name, key))
+  end
 
   it("serves a session that another worker destroyed until the cache ttl passes", function()
     load_session({ storage_cache_ttl = 1 })
     local cookie = create()
     assert(open(cookie))
 
-    -- another worker destroys the session: only the storage changes
-    local header = utils.decode_base64url(cookie:sub(1, 110))
-    local key = utils.encode_base64url(header:sub(4, 35))
-    assert(storage:delete(cookie_name, key))
+    destroy_elsewhere(cookie)
 
     assert(open(cookie))
 
@@ -185,6 +190,37 @@ describe("Storage cache", function()
 
     assert.is_nil(open(cookie))
   end)
+
+  for _, exchange_once in ipairs({ false, true }) do
+    it("does not save a session that another worker destroyed, exchange_once=" .. tostring(exchange_once), function()
+      load_session({ exchange_once = exchange_once })
+      local cookie = create()
+      destroy_elsewhere(cookie)
+
+      local s = assert(open(cookie)) -- from the cache
+      local cookie2, err = save(s)
+      assert.is_falsy(cookie2)
+      assert.equals("unable to load session", err)
+
+      -- and the session is removed from the cache
+      assert.is_nil(open(cookie))
+    end)
+
+    it("does not save the info of a session that another worker destroyed, exchange_once=" .. tostring(exchange_once), function()
+      load_session({ exchange_once = exchange_once })
+      local cookie = create()
+      destroy_elsewhere(cookie)
+
+      local s = assert(open(cookie)) -- from the cache
+      s.info:set("info_key", "info_value")
+      local ok, err = s.info:save()
+      assert.is_nil(ok)
+      assert.equals("unable to load session", err)
+
+      load_session({ storage_cache_ttl = 0 }) -- another worker without the cache
+      assert.is_nil(open(cookie))
+    end)
+  end
 
   it("does not change exchange once", function()
     load_session({ exchange_once = true })

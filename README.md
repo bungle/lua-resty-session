@@ -572,11 +572,16 @@ new session id. The cache of the worker that saves, destroys, or saves the info
 of a session is updated right away, but the other workers and servers may use
 their cached data until `storage_cache_ttl` passes:
 
-- a session destroyed elsewhere can still be used there
+- a session destroyed elsewhere can still be read and touched there
 - `session.info` saved elsewhere is seen there later
-- a session exchanged elsewhere can be read there for longer than `stale_ttl`
-  (a save of it still fails with `exchange_once`, as it always checks the
-  storage)
+- a session exchanged elsewhere can still be read there after `stale_ttl` has
+  passed
+
+Writes do not trust the cache: when a session that was read from the cache is
+saved, or its info is saved, the storage is checked first, so that a session
+destroyed (or expired) elsewhere is not brought back or exchanged for a new
+session. This costs one storage read per save, and saves are rare compared to
+reads (by default a refreshed session is saved after 45 minutes).
 
 Use a `storage_cache_ttl` that is short compared to how quickly a logout needs
 to take effect everywhere, e.g. `5` seconds. The cache is disabled by default.

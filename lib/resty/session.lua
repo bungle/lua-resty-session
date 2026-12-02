@@ -424,6 +424,24 @@ local function storage_cache_delete(cookie_name, key)
 end
 
 
+-- a session opened from the cache may have been destroyed (or may have expired)
+-- elsewhere, so before it is written, check that it still exists in the storage,
+-- otherwise the write would bring it back (or exchange it for a new session)
+local function check_cached_session(storage, cookie_name, key, meta, current_time)
+  if not meta.cached then
+    return true
+  end
+
+  local data, err = storage:get(cookie_name, key, current_time)
+  if not data then
+    storage_cache_delete(cookie_name, key)
+    return nil, errmsg(err, "unable to load session")
+  end
+
+  return true
+end
+
+
 local function get_revocation_cache_key(cookie_name, key)
   return cookie_name .. ":" .. key
 end
@@ -1201,7 +1219,7 @@ local function open(self, remember, meta_only)
 
   local data_index = self.data_index
   local audience = self.data[data_index][2]
-  local initial_chunk, ciphertext, ciphertext_encoded, info_data do
+  local initial_chunk, ciphertext, ciphertext_encoded, info_data, cached do
     if storage then
       local key, err = self.hash_storage_key(sid)
       if not key then
@@ -1209,6 +1227,7 @@ local function open(self, remember, meta_only)
       end
 
       local data = storage_cache_get(self, cookie_name, key)
+      cached = data ~= nil
       if not data then
         data, err = storage:get(cookie_name, key, current_time)
         if not data then
@@ -1292,6 +1311,7 @@ local function open(self, remember, meta_only)
       header         = header_decoded,
       initial_chunk  = initial_chunk,
       ciphertext     = ciphertext_encoded,
+      cached         = cached,
     }
 
   else
@@ -1307,6 +1327,7 @@ local function open(self, remember, meta_only)
       header         = header_decoded,
       initial_chunk  = initial_chunk,
       ciphertext     = ciphertext_encoded,
+      cached         = cached,
     }
   end
 
@@ -1631,6 +1652,13 @@ local function save(self, state, remember)
       end
     end
 
+    if old_key then
+      local ok, err = check_cached_session(storage, cookie_name, old_key, meta, current_time)
+      if not ok then
+        return nil, err
+      end
+    end
+
     local exchange_key
     if old_key and get_exchange_storage(self) then
       exchange_key, err = get_exchange_record_key(self, old_key)
@@ -1778,8 +1806,14 @@ local function save_info(self, data, remember)
   end
 
   local current_time = time()
+  local storage = self.storage
+  local ok, err = check_cached_session(storage, cookie_name, key, meta, current_time)
+  if not ok then
+    return nil, err
+  end
+
   local store_ttl = get_store_ttl(self, remember, current_time, meta.creation_time, meta.rolling_offset)
-  local ok, err = self.storage:set(cookie_name, key, data, store_ttl, current_time)
+  ok, err = storage:set(cookie_name, key, data, store_ttl, current_time)
   if not ok then
     return nil, errmsg(err, "unable to store session info")
   end
