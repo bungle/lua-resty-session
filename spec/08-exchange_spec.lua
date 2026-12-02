@@ -1,4 +1,5 @@
 local session = require "resty.session"
+local storages = require "spec.storages"
 
 
 local before_each = before_each
@@ -9,23 +10,6 @@ local pairs = pairs
 local sleep = ngx.sleep
 local type = type
 local it = it
-
-
-local storage_configs = {
-  file = {
-    suffix = "session",
-  },
-  shm = {
-    prefix = "sessions",
-  },
-  redis = {
-    prefix = "sessions",
-    password = "password",
-  },
-  memcached = {
-    prefix = "sessions",
-  },
-}
 
 
 local cookie_name = "session_cookie"
@@ -147,7 +131,7 @@ local function configure(st, mode, overrides)
     conf.storage = "cookie"
     conf.revocation = st
   end
-  conf[st] = storage_configs[st]
+  conf[st] = storages.config(st, "sessions")
   for k, v in pairs(overrides or {}) do
     conf[k] = v
   end
@@ -159,7 +143,7 @@ end
 -- and cookie sessions in the revocation storage
 local cases = {}
 for _, mode in ipairs({ "storage", "cookie" }) do
-  for _, st in ipairs({ "file", "shm", "redis", "memcached" }) do
+  for _, st in ipairs(storages.names) do
     cases[#cases + 1] = { mode = mode, storage = st }
   end
 end
@@ -169,7 +153,7 @@ for _, case in ipairs(cases) do
   local mode = case.mode
   local st = case.storage
 
-  describe("[#" .. st .. "] exchange once with " .. mode .. " sessions", function()
+  describe("exchange once with " .. mode .. " sessions" .. storages.tags(st), function()
     before_each(function()
       configure(st, mode)
     end)
@@ -548,7 +532,7 @@ describe("exchange once with cookie sessions", function()
       revocation_fail_mode = fail_mode,
       revocation_cache_ttl = 0,
       revocation_error_cache_ttl = 0,
-      shm = storage_configs.shm,
+      shm = storages.config("shm", "sessions"),
       exchange_once = true,
     })
   end
@@ -557,7 +541,7 @@ describe("exchange once with cookie sessions", function()
   local function set_revocation_record(cookie, value)
     local header = utils.decode_base64url(cookie:sub(1, 110))
     local key = utils.encode_base64url(header:sub(4, 35)) -- the session id
-    local store = utils.load_storage("shm", { shm = storage_configs.shm })
+    local store = utils.load_storage("shm", { shm = storages.config("shm", "sessions") })
     assert(store:set(cookie_name, key, value, 60, ngx.time()))
   end
 

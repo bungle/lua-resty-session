@@ -1,4 +1,5 @@
 local session = require "resty.session"
+local storages = require "spec.storages"
 
 
 local before_each = before_each
@@ -460,43 +461,105 @@ describe("Session", function()
     end)
   end)
 
-  describe("session metadata", function()
-    local cookie_name = "meta_cookie"
-    local subject     = "o'brien@example.com"
+  for _, st in ipairs(storages.names) do
+    describe("session info with storage" .. storages.tags(st), function()
+      local cookie_name = "info_storage_cookie"
 
-    it("is stored with encoded subjects for every audience", function()
-      session.init({
-        cookie_name = cookie_name,
-        storage = "shm",
-        shm = { prefix = "meta" },
-        store_metadata = true,
-      })
-
-      local headers = {}
-      session.__set_ngx_header(headers)
-      local s = session.new({ audience = "a1", subject = subject })
-      assert(s:save())
-      s:close()
-
-      session.__set_ngx_var({
-        ["cookie_" .. cookie_name] = extract_cookie(cookie_name, headers["Set-Cookie"]),
-      })
-      session.__set_ngx_header({})
-      s = session.new({ audience = "a2", subject = subject })
-      local ok, err = s:open()
-      assert.is_nil(ok)
-      assert.equals("missing session audience", err)
-      assert.is_false(s:is_existing())
-      assert(s:save())
-
-      local encode_base64url = require("resty.session.utils").encode_base64url
-      for _, audience in ipairs({ "a1", "a2" }) do
-        local sessions = s.storage:read_metadata(cookie_name, encode_base64url(audience),
-                                                 encode_base64url(subject), ngx.time())
-        assert.is_not_nil(next(sessions or {}))
+      local function open_session(cookie)
+        session.__set_ngx_var({ ["cookie_" .. cookie_name] = cookie })
+        session.__set_ngx_header({})
+        local s = session.new()
+        assert(s:open())
+        return s
       end
+
+      before_each(function()
+        session.init({
+          cookie_name = cookie_name,
+          storage = st,
+          [st] = storages.config(st, "info"),
+        })
+      end)
+
+      it("info:save stores the session info", function()
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s = session.new()
+        s:set("key", "value")
+        assert(s:save())
+        local cookie = extract_cookie(cookie_name, headers["Set-Cookie"])
+
+        s = open_session(cookie)
+        s.info:set("info_key", "info_value")
+        assert.is_true(s.info:save())
+
+        s = open_session(cookie)
+        assert.equals("value", s:get("key"))
+        assert.equals("info_value", s.info:get("info_key"))
+      end)
+
+      it("info:save does not bring back a destroyed session", function()
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s = session.new()
+        assert(s:save())
+        local cookie = extract_cookie(cookie_name, headers["Set-Cookie"])
+
+        s = open_session(cookie)
+        local s2 = open_session(cookie)
+        assert.is_true(s2:destroy())
+
+        s.info:set("info_key", "info_value")
+        local ok, err = s.info:save()
+        assert.is_nil(ok)
+        assert.equals("unable to load session", err)
+
+        session.__set_ngx_var({ ["cookie_" .. cookie_name] = cookie })
+        ok = session.new():open()
+        assert.is_nil(ok)
+      end)
     end)
-  end)
+  end
+
+  for _, st in ipairs(storages.names) do
+    describe("session metadata" .. storages.tags(st), function()
+      local cookie_name = "meta_cookie"
+      local subject     = "o'brien@example.com"
+
+      it("is stored with encoded subjects for every audience", function()
+        session.init({
+          cookie_name = cookie_name,
+          storage = st,
+          [st] = storages.config(st, "meta"),
+          store_metadata = true,
+        })
+
+        local headers = {}
+        session.__set_ngx_header(headers)
+        local s = session.new({ audience = "a1", subject = subject })
+        assert(s:save())
+        s:close()
+
+        session.__set_ngx_var({
+          ["cookie_" .. cookie_name] = extract_cookie(cookie_name, headers["Set-Cookie"]),
+        })
+        session.__set_ngx_header({})
+        s = session.new({ audience = "a2", subject = subject })
+        local ok, err = s:open()
+        assert.is_nil(ok)
+        assert.equals("missing session audience", err)
+        assert.is_false(s:is_existing())
+        assert(s:save())
+
+        local encode_base64url = require("resty.session.utils").encode_base64url
+        for _, audience in ipairs({ "a1", "a2" }) do
+          local sessions = s.storage:read_metadata(cookie_name, encode_base64url(audience),
+                                                   encode_base64url(subject), ngx.time())
+          assert.is_not_nil(next(sessions or {}))
+        end
+      end)
+    end)
+  end
 
   describe("session sid and issuer", function()
     local cookie_name = "sid_cookie"
@@ -515,14 +578,15 @@ describe("Session", function()
       return s, new_headers
     end
 
-    for _, storage in ipairs({ "cookie", "shm" }) do
-      describe("with " .. storage .. " storage", function()
+    for _, storage in ipairs({ "cookie", unpack(storages.names) }) do
+      local tags = storage == "cookie" and "" or storages.tags(storage)
+      describe("with " .. storage .. " storage" .. tags, function()
         before_each(function()
           session.init({
             cookie_name = cookie_name,
             remember_cookie_name = remember_cookie_name,
             storage = storage ~= "cookie" and storage or nil,
-            shm = { prefix = "sid" },
+            [storage] = storages.config(storage, "sid"),
             store_metadata = storage ~= "cookie",
           })
         end)
