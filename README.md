@@ -221,6 +221,8 @@ http {
         * [session:get_subject](#sessionget_subject)
         * [session:set_sid](#sessionset_sid)
         * [session:get_sid](#sessionget_sid)
+        * [session:set_issuer](#sessionset_issuer)
+        * [session:get_issuer](#sessionget_issuer)
         * [session:get_property](#sessionget_property)
         * [session:set_remember](#sessionset_remember)
         * [session:get_remember](#sessionget_remember)
@@ -1335,6 +1337,35 @@ Get the session id given by an identity provider for the current audience.
 local session, err, exists = require "resty.session".open()
 if exists then
   local sid = session:get_sid()
+end
+```
+
+
+### session:set_issuer
+
+**syntax:** *session:set_issuer(issuer)*
+
+Set the issuer that authenticated the subject of the current audience, such as
+the `iss` claim of OpenID Connect (`nil` removes it). Subjects and sids are
+unique only within their issuer, so set it when the sessions can be
+authenticated by more than one issuer.
+
+```lua
+local session = require "resty.session".new()
+session:set_issuer(id_token.iss)
+```
+
+
+### session:get_issuer
+
+**syntax:** *issuer = session:get_issuer()*
+
+Get the issuer of the current audience.
+
+```lua
+local session, err, exists = require "resty.session".open()
+if exists then
+  local issuer = session:get_issuer()
 end
 ```
 
