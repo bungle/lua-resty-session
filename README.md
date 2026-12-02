@@ -219,6 +219,8 @@ http {
         * [session:get_audience](#sessionget_audience)
         * [session:set_subject](#sessionset_subject)
         * [session:get_subject](#sessionget_subject)
+        * [session:set_sid](#sessionset_sid)
+        * [session:get_sid](#sessionget_sid)
         * [session:get_property](#sessionget_property)
         * [session:set_remember](#sessionset_remember)
         * [session:get_remember](#sessionget_remember)
@@ -1304,6 +1306,35 @@ Get session subject.
 local session, err, exists = require "resty.session".open()
 if exists then
   local subject = session.get_subject()
+end
+```
+
+
+### session:set_sid
+
+**syntax:** *session:set_sid(sid)*
+
+Set the session id given by an identity provider for the current audience,
+such as the `sid` claim of OpenID Connect or the `SessionIndex` of SAML (`nil`
+removes it). It is not the id of this session, which is the `id` property of
+[session:get_property](#sessionget_property).
+
+```lua
+local session = require "resty.session".new()
+session:set_sid(id_token.sid)
+```
+
+
+### session:get_sid
+
+**syntax:** *sid = session:get_sid()*
+
+Get the session id given by an identity provider for the current audience.
+
+```lua
+local session, err, exists = require "resty.session".open()
+if exists then
+  local sid = session:get_sid()
 end
 ```
 
