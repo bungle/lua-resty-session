@@ -98,6 +98,24 @@ end
 
 
 ---
+-- Store session data only if the key exists.
+--
+-- This is not atomic: a file deleted while it is replaced is written again.
+--
+-- @function instance:replace
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when replaced, `false` when the key does not exist
+-- @treturn string error message
+function metatable:replace(...)
+  return run_thread(self, "replace", ...)
+end
+
+
+---
 -- Retrieve session data.
 --
 -- @function instance:get

@@ -61,6 +61,7 @@ local DEFAULT_CHARSET = "ascii"
 local SET = "INSERT INTO %s (sid, name, data, exp) VALUES ('%s', '%s', '%s', FROM_UNIXTIME(%d)) AS new ON DUPLICATE KEY UPDATE data = new.data, exp = new.exp"
 local ADD_CLEANUP = "DELETE FROM %s WHERE sid = '%s' AND exp < FROM_UNIXTIME(%d)"
 local ADD = "INSERT IGNORE INTO %s (sid, name, data, exp) VALUES ('%s', '%s', '%s', FROM_UNIXTIME(%d))"
+local REPLACE = "UPDATE %s SET data = '%s', exp = FROM_UNIXTIME(%d) WHERE sid = '%s' AND exp >= FROM_UNIXTIME(%d)"
 local SET_META_PREFIX = "INSERT INTO %s (aud, sub, sid) VALUES "
 local SET_META_VALUES = "('%s', '%s', '%s')"
 local SET_META_SUFFIX = " ON DUPLICATE KEY UPDATE sid = sid"
@@ -204,6 +205,29 @@ function metatable:add(name, key, value, ttl, current_time)
          :put(STM_DELIM):putf(ADD, self.table, key, name, value, ttl + current_time)
 
   local res, err = exec(self, SQL:get())
+  if not res then
+    return nil, err
+  end
+
+  return res.affected_rows == 1
+end
+
+
+---
+-- Store session data only if the key exists.
+--
+-- @function instance:replace
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when replaced, `false` when the key does not exist
+-- @treturn string error message
+function metatable:replace(name, key, value, ttl, current_time) -- luacheck: ignore
+  -- lua-resty-mysql connects with CLIENT_FOUND_ROWS, so the affected rows of
+  -- an update are the rows that matched, also when the data did not change
+  local res, err = exec(self, fmt(REPLACE, self.table, value, ttl + current_time, key, current_time))
   if not res then
     return nil, err
   end

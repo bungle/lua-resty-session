@@ -148,6 +148,40 @@ end
 
 
 ---
+-- Store session data only if the key exists.
+--
+-- This is not atomic: a file deleted while it is replaced is written again.
+--
+-- @function module.replace
+-- @tparam string path the path where sessions are stored
+-- @tparam string prefix the prefix for session files
+-- @tparam string suffix the suffix for session files
+-- @tparam string name the cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when replaced, `false` when the key does not exist
+-- @treturn string error message
+local function replace(path, prefix, suffix, name, key, value, ttl, current_time)
+  local file_path = get_path(path, prefix, suffix, name, key)
+  local exp = get_modification(file_path)
+  if not exp or exp < current_time then
+    return false
+  end
+
+  local ok, err = file_create(file_path, value)
+  if not ok then
+    return nil, err
+  end
+
+  file_touch(file_path, current_time + ttl)
+
+  return true
+end
+
+
+---
 -- Retrieve session data.
 --
 -- @function module.GET
@@ -232,6 +266,7 @@ end
 return {
   set = set,
   add = add,
+  replace = replace,
   get = get,
   delete = delete,
   read_metadata = read_metadata,

@@ -404,6 +404,105 @@ for _, st in ipairs({
       end)
     end
 
+    describe("[#" .. st .. "] storage: REPLACE", function()
+      after_each(function()
+        storage:delete(name, key, current_time)
+      end)
+
+      it("REPLACE: replaces an existing key", function()
+        if not storage.replace then
+          return
+        end
+
+        local ok = storage:set(name, key, value, long_ttl, current_time)
+        assert.is_not_nil(ok)
+
+        local err
+        ok, err = storage:replace(name, key, "other_value", long_ttl, current_time)
+        assert.is_true(ok)
+        assert.is_nil(err)
+
+        local v = storage:get(name, key, current_time)
+        assert.equals("other_value", v)
+      end)
+
+      it("REPLACE: replaces an existing key with the same value", function()
+        if not storage.replace then
+          return
+        end
+
+        local ok = storage:set(name, key, value, long_ttl, current_time)
+        assert.is_not_nil(ok)
+
+        ok = storage:replace(name, key, value, long_ttl, current_time)
+        assert.is_true(ok)
+      end)
+
+      it("REPLACE: does not add a missing key", function()
+        if not storage.replace then
+          return
+        end
+
+        local ok, err = storage:replace(name, key, value, long_ttl, current_time)
+        assert.is_false(ok)
+        assert.is_nil(err)
+
+        local v = storage:get(name, key, current_time)
+        assert.is_nil(v)
+      end)
+
+      it("REPLACE: does not add a key again after it was deleted", function()
+        if not storage.replace then
+          return
+        end
+
+        local ok = storage:set(name, key, value, long_ttl, current_time)
+        assert.is_not_nil(ok)
+
+        storage:delete(name, key, current_time)
+
+        ok = storage:replace(name, key, "other_value", long_ttl, current_time)
+        assert.is_false(ok)
+
+        local v = storage:get(name, key, current_time)
+        assert.is_nil(v)
+      end)
+
+      it("REPLACE: does not add a key again after it expired", function()
+        if not storage.replace then
+          return
+        end
+
+        local ok = storage:set(name, key, value, short_ttl, current_time)
+        assert.is_not_nil(ok)
+
+        sleep(short_ttl + 1)
+
+        ok = storage:replace(name, key, "other_value", long_ttl, time())
+        assert.is_false(ok)
+
+        local v = storage:get(name, key, time())
+        assert.is_nil(v)
+      end)
+
+      it("REPLACE: ttl works as expected", function()
+        if not storage.replace then
+          return
+        end
+
+        local ok = storage:set(name, key, value, long_ttl, current_time)
+        assert.is_not_nil(ok)
+
+        ok = storage:replace(name, key, "other_value", short_ttl, current_time)
+        assert.is_true(ok)
+
+        sleep(short_ttl + 1)
+
+        local v = storage:get(name, key, time())
+        assert.is_nil(v)
+      end)
+    end)
+
     describe("[#" .. st .. "] storage: DELETE", function()
       local audiences = { "foo" }
       local subjects = { "john" }
