@@ -420,6 +420,36 @@ describe("session: revocation cache", function()
     reopened:close()
   end)
 
+  it("does not save a session that was revoked elsewhere and opened from the cache", function()
+    local s, ok, err = open_session()
+    assert.is_true(ok)
+    assert.is_nil(err)
+    s:close()
+
+    revoked = true -- another worker or server revokes the session
+
+    s, ok, err = open_session() -- from the cache
+    assert.is_true(ok)
+    assert.is_nil(err)
+    assert.equals(1, get_count)
+
+    local headers = {}
+    session.__set_ngx_header(headers)
+    ok, err = s:save()
+    assert.is_nil(ok)
+    assert.equals("session revoked", err)
+    assert.equals(2, get_count)
+    assert.is_nil(headers["Set-Cookie"])
+
+    -- and the cache knows it now
+    local reopened
+    reopened, ok, err = open_session()
+    assert.is_nil(ok)
+    assert.equals("session revoked", err)
+    assert.equals(2, get_count)
+    reopened:close()
+  end)
+
   it("queries the revocation store after the cache entry expires", function()
     initialize(1)
 
