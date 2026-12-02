@@ -473,10 +473,7 @@ end
 -- in the revocation storage, under a hash of the kind, the issuer, and the value,
 -- so that they have the size of a session key and do not reveal the subjects.
 local is_entry_revoked, write_revocation_mark do
-  local update_time = ngx.update_time
   local tostring = tostring
-  local floor = math.floor
-  local now = ngx.now
 
   local REVOKE_KINDS = { "sid", "subject" }
   local REVOKE_ENTRY_INDEXES = { sid = 4, subject = 3 }
@@ -486,7 +483,7 @@ local is_entry_revoked, write_revocation_mark do
     return sha256_storage_key(fmt("r:%s:%d:%s:%d:%s", kind, #issuer, issuer, #value, value))
   end
 
-  -- returns the time of the mark (in milliseconds), `false` when there is none
+  -- returns the time of the mark, `false` when there is none
   local function read_mark(self, key)
     local cookie_name = self.cookie_name
     local storage = self.storage
@@ -612,13 +609,11 @@ local is_entry_revoked, write_revocation_mark do
       return nil, err
     end
 
-    update_time()
-    local current_time = time()
-    local revoked_at = floor(now() * 1000)
+    local revoked_at = time()
     local cookie_name = self.cookie_name
     local store = self.storage or self.revocation
     local ok
-    ok, err = store:set(cookie_name, key, tostring(revoked_at), ttl, current_time)
+    ok, err = store:set(cookie_name, key, tostring(revoked_at), ttl, revoked_at)
     if not ok then
       return nil, errmsg(err, "unable to revoke sessions")
     end
@@ -1067,14 +1062,11 @@ end
 -- null), so that older versions, that do not know the later values, read it as
 -- a missing value.
 --
--- With `revoke`, the entries that have a subject or a sid also keep the time
--- (in milliseconds) when they were authenticated: the time of the save that
--- added them, or for the entries that do not have it, the creation time of the
--- session.
+-- With `revoke`, the entries that have a subject or a sid also have the time
+-- (in seconds) when they were authenticated. It is stored relative to the
+-- creation time of the session, and only when it differs from it, so a login
+-- that creates the session stores nothing.
 local encode_data, decode_data do
-  local floor = math.floor
-  local now = ngx.now
-
   local ENTRY_FIRST     = 3 -- subject
   local ENTRY_AUTH_TIME = 6
   local ENTRY_LAST      = ENTRY_AUTH_TIME
@@ -1092,22 +1084,23 @@ local encode_data, decode_data do
     end
   end
 
-  local function set_auth_times(data, auth_time)
-    for i = 1, #data do
+  encode_data = function(data, revoke, creation_time, current_time)
+    local count = #data
+    for i = 1, count do
       local entry = data[i]
-      if entry[ENTRY_AUTH_TIME] == nil and (entry[3] ~= nil or entry[4] ~= nil) then
+      local auth_time = entry[ENTRY_AUTH_TIME]
+      if auth_time == nil and revoke and (entry[3] ~= nil or entry[4] ~= nil) then
+        -- a new login
+        auth_time = current_time
         entry[ENTRY_AUTH_TIME] = auth_time
       end
-    end
-  end
 
-  encode_data = function(data, revoke)
-    if revoke then
-      set_auth_times(data, floor(now() * 1000))
-    end
+      -- relative to the creation time, and nothing when it is the creation time
+      if auth_time ~= nil then
+        local offset = auth_time - creation_time
+        entry[ENTRY_AUTH_TIME] = offset ~= 0 and offset or nil
+      end
 
-    for i = 1, #data do
-      local entry = data[i]
       local last
       for j = ENTRY_LAST, ENTRY_FIRST + 1, -1 do
         if entry[j] ~= nil then
@@ -1127,6 +1120,17 @@ local encode_data, decode_data do
 
     local json, err = encode_json(data)
     restore_entries(data)
+
+    for i = 1, count do
+      local entry = data[i]
+      local offset = entry[ENTRY_AUTH_TIME]
+      if offset ~= nil then
+        entry[ENTRY_AUTH_TIME] = creation_time + offset
+      elseif revoke and (entry[3] ~= nil or entry[4] ~= nil) then
+        entry[ENTRY_AUTH_TIME] = creation_time
+      end
+    end
+
     return json, err
   end
 
@@ -1138,8 +1142,14 @@ local encode_data, decode_data do
 
     restore_entries(data)
 
-    if revoke then
-      set_auth_times(data, creation_time * 1000)
+    for i = 1, #data do
+      local entry = data[i]
+      local offset = entry[ENTRY_AUTH_TIME]
+      if offset ~= nil then
+        entry[ENTRY_AUTH_TIME] = creation_time + offset
+      elseif revoke and (entry[3] ~= nil or entry[4] ~= nil) then
+        entry[ENTRY_AUTH_TIME] = creation_time
+      end
     end
 
     return data
@@ -1718,7 +1728,7 @@ local function save(self, state, remember)
       end
     end
 
-    data, err = encode_data(data, self.revoke_kinds)
+    data, err = encode_data(data, self.revoke_kinds, creation_time, current_time)
     if not data then
       return nil, errmsg(err, "unable to json encode session data")
     end
@@ -2741,7 +2751,7 @@ function metatable:set_subject(subject)
   local entry = self.data[self.data_index]
   if entry[3] ~= subject then
     entry[3] = subject
-    entry[6] = nil -- a new authentication
+    entry[6] = nil -- a new login
   end
 end
 
@@ -2783,7 +2793,7 @@ function metatable:set_sid(sid)
   local entry = self.data[self.data_index]
   if entry[4] ~= sid then
     entry[4] = sid
-    entry[6] = nil -- a new authentication
+    entry[6] = nil -- a new login
   end
 end
 
@@ -2825,7 +2835,7 @@ function metatable:set_issuer(issuer)
   local entry = self.data[self.data_index]
   if entry[5] ~= issuer then
     entry[5] = issuer
-    entry[6] = nil -- a new authentication
+    entry[6] = nil -- a new login
   end
 end
 
