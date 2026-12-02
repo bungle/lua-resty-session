@@ -2251,6 +2251,21 @@ function info_mt:save()
     return true
   end
 
+  if session.exchange_once then
+    -- another request may have exchanged the session after it was opened, and
+    -- the old session is then kept only for stale ttl, but saving its info
+    -- would keep it for its whole lifetime
+    local exchanged, err = is_session_exchanged(session)
+    if err then
+      return nil, errmsg(err, "unable to check session exchange")
+    end
+
+    if exchanged then
+      session.state = STATE_STALE
+      return nil, STALE_ERROR
+    end
+  end
+
   local err
   data, err = encode_json(data)
   if not data then
