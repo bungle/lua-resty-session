@@ -465,6 +465,9 @@ With `exchange_once = true`, a session can be exchanged only once:
   cannot be saved anymore. `session:refresh` and `session:touch` of such a
   session return `true` without sending a cookie. `session:is_stale` tells
   whether the session is known to be stale.
+- `session.info:save` of such a session returns `nil, "session is stale"`
+  (with server-side storage it checks the storage first, as saving the info of
+  the old session would keep it for its whole lifetime).
 - After `stale_ttl` the old session is rejected.
 - `session:destroy` (and `session:logout` when it destroys the last audience)
   also revokes the sessions that the destroyed session was exchanged for, so a
@@ -1549,6 +1552,11 @@ information of a session that was destroyed elsewhere (e.g. a logout on another
 server) returns `nil, "unable to load session"` instead of bringing the session
 back. This is atomic with all the built-in storages except `file` and `dshm`,
 which check that the session exists just before they write it.
+
+When another request has already saved (exchanged) the session, its old session
+is kept only for `stale_ttl`, but saving its information keeps it for its whole
+lifetime. With `exchange_once`, `session.info:save` checks this first (one
+storage read), and returns `nil, "session is stale"`.
 
 ```lua
 local session = require "resty.session".new()

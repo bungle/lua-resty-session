@@ -302,6 +302,30 @@ for _, case in ipairs(cases) do
       assert.is_string(extract_cookie(headers["Set-Cookie"]))
     end)
 
+    if mode == "storage" then
+      it("info save of a session that another request exchanged is stale", function()
+        local cookie = create_session()
+
+        local s1 = assert(open_session(cookie))
+        local s2 = assert(open_session(cookie))
+        assert(save_session(s1))
+
+        s2.info:set("info_key", "info_value")
+        local ok, err = s2.info:save()
+        assert.is_nil(ok)
+        assert.equals("session is stale", err)
+        assert.is_true(s2:is_stale())
+
+        -- the old session is not kept for longer than stale ttl
+        sleep(3)
+
+        local s3
+        s3, err = open_session(cookie)
+        assert.is_nil(s3)
+        assert.is_string(err)
+      end)
+    end
+
     it("destroy before save prevents the exchange", function()
       local cookie = create_session()
 

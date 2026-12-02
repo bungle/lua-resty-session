@@ -234,7 +234,8 @@ describe("Storage cache", function()
       local ok, err = s.info:save()
       assert.is_nil(ok)
       assert.equals("unable to load session", err)
-      assert.equals(0, storage.gets)
+      -- with exchange once, the info save reads the exchange record
+      assert.equals(exchange_once and 1 or 0, storage.gets)
 
       load_session({ storage_cache_ttl = 0 }) -- another worker without the cache
       assert.is_nil(open(cookie))
