@@ -618,26 +618,35 @@ local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl
         return nil, err
       end
 
-      local added, err = store:add(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
-      if added == nil then
+      local value, err = store:get(cookie_name, record_key, current_time)
+      if err then
         return nil, err
       end
 
-      if added then
-        if not storage then
-          cache_revoked(self, cookie_name, key)
-        end
-
-        return path
-      end
-
-      local value, err = store:get(cookie_name, record_key, current_time)
       if not value then
-        if err then
-          log(WARN, "[session] ", errmsg(err, "unable to read session exchange"))
+        -- no record, so this is the end of the chain
+        local added, add_err = store:add(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
+        if added == nil then
+          return nil, add_err
         end
 
-        return path
+        if added then
+          if not storage then
+            cache_revoked(self, cookie_name, key)
+          end
+
+          return path
+        end
+
+        -- another request has exchanged the session in the meantime
+        value, err = store:get(cookie_name, record_key, current_time)
+        if err then
+          return nil, err
+        end
+
+        if not value then
+          return path
+        end
       end
 
       local revoked_at, successor = parse_revocation(value)
