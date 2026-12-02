@@ -730,78 +730,119 @@ end
 -- and revokes (cookie sessions) or destroys (storage sessions) the sessions
 -- that it was exchanged for.
 --
+-- The sessions after the session are revoked first, and their records keep the
+-- key of the session that they were exchanged for (`1:<key>`), and the record
+-- of the session is replaced last. When a write (or a read) fails, the records
+-- still lead to the rest of the chain, so that a retry with the same session
+-- revokes it.
+--
 -- @treturn true|nil ok
 -- @treturn string error message
 local function revoke_exchanges(self, store, cookie_name, key, current_time, ttl, metadata)
   local storage = self.storage
-  for _ = 1, EXCHANGE_MAX_HOPS do
+  local first_key = key
+  local first_record_key
+  for i = 1, EXCHANGE_MAX_HOPS do
     local record_key, err = get_exchange_record_key(self, key)
     if not record_key then
       return nil, err
     end
 
+    -- claim the record first, as the session is usually the end of the chain
+    -- (one write instead of a read and a write)
     local added, err = store:add(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
     if added == nil then
       return nil, err
     end
 
     if added then
+      -- the end of the chain, now revoked
       if not storage then
         cache_revoked(self, cookie_name, key)
       end
 
-      return true
+      break
     end
 
     local value, err = store:get(cookie_name, record_key, current_time)
-    if not value then
-      if err then
-        log(WARN, "[session] ", errmsg(err, "unable to read session exchange"))
-      end
+    if err then
+      return nil, errmsg(err, "unable to read session exchange")
+    end
 
-      return true
+    if not value then
+      -- expired in the meantime
+      break
     end
 
     local revoked_at, successor = parse_revocation(value)
-    if revoked_at and not successor then
-      -- already revoked
-      if not storage then
-        cache_revoked(self, cookie_name, key)
-      end
-
-      return true
-    end
-
-    -- revoke the exchanged session now (or replace an invalid record)
-    local ok, err = store:set(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
-    if not ok then
-      return nil, err
-    end
-
     if not successor then
-      if not storage then
-        cache_revoked(self, cookie_name, key)
+      if revoked_at then
+        -- already revoked
+        if not storage then
+          cache_revoked(self, cookie_name, key)
+        end
+
+      elseif i > 1 then
+        -- an invalid record
+        local ok, err = store:set(cookie_name, record_key, REVOCATION_MARK, ttl, current_time)
+        if not ok then
+          return nil, err
+        end
+
+        if not storage then
+          cache_revoked(self, cookie_name, key)
+        end
+
+      else
+        first_record_key = record_key
       end
 
-      return true
+      break
     end
 
     if storage then
-      ok, err = store:delete(cookie_name, successor, current_time, metadata)
+      local ok, err = store:delete(cookie_name, successor, current_time, metadata)
       if not ok then
         return nil, errmsg(err, "unable to destroy exchanged session")
       end
 
       storage_cache_delete(cookie_name, successor)
+    end
 
-    else
-      cache_revoked(self, cookie_name, key)
+    if i == 1 then
+      -- the record of the session is replaced last
+      first_record_key = record_key
+
+    elseif revoked_at ~= 1 then
+      -- revoked (since time 1, like the revocation mark), and still leads to
+      -- the rest of the chain
+      local ok, err = store:set(cookie_name, record_key, REVOCATION_MARK .. ":" .. successor, ttl, current_time)
+      if not ok then
+        return nil, err
+      end
+
+      if not storage then
+        cache_revoked(self, cookie_name, key)
+      end
     end
 
     key = successor
+
+    if i == EXCHANGE_MAX_HOPS then
+      log(WARN, "[session] session exchange chain exceeded ", EXCHANGE_MAX_HOPS, " hops")
+    end
   end
 
-  log(WARN, "[session] session exchange chain exceeded ", EXCHANGE_MAX_HOPS, " hops")
+  if first_record_key then
+    local ok, err = store:set(cookie_name, first_record_key, REVOCATION_MARK, ttl, current_time)
+    if not ok then
+      return nil, err
+    end
+
+    if not storage then
+      cache_revoked(self, cookie_name, first_key)
+    end
+  end
 
   return true
 end
