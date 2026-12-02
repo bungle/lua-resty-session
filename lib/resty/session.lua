@@ -713,7 +713,9 @@ local function is_session_exchanged(self)
 end
 
 
-local function is_session_revoked(self, sid, cookie_name)
+-- returns `true` as the fourth value when the result is from the cache, and
+-- reads the revocation storage when called with `skip_cache`
+local function is_session_revoked(self, sid, cookie_name, skip_cache)
   if self.storage or not sid then
     return false, nil
   end
@@ -730,23 +732,23 @@ local function is_session_revoked(self, sid, cookie_name)
 
   local cache_ttl = self.revocation_cache_ttl
   local error_cache_ttl = self.revocation_error_cache_ttl
-  if cache_ttl > 0 or error_cache_ttl > 0 then
+  if not skip_cache and (cache_ttl > 0 or error_cache_ttl > 0) then
     local value, err = revocation_cache_get(self, cookie_name, key)
     if err then
       return nil, err
     end
 
     if value == true or value == false then
-      return value
+      return value, nil, nil, true
     end
 
     -- the time from which an exchanged session is revoked
     if value then
       if time() < value then
-        return false, nil, true
+        return false, nil, true, true
       end
 
-      return true
+      return true, nil, nil, true
     end
   end
 
@@ -1209,7 +1211,7 @@ local function open(self, remember, meta_only)
     end
   end
 
-  local revoked, err, stale = is_session_revoked(self, sid, cookie_name)
+  local revoked, err, stale, cached = is_session_revoked(self, sid, cookie_name)
   if err then
     return nil, err
   end
@@ -1219,7 +1221,7 @@ local function open(self, remember, meta_only)
 
   local data_index = self.data_index
   local audience = self.data[data_index][2]
-  local initial_chunk, ciphertext, ciphertext_encoded, info_data, cached do
+  local initial_chunk, ciphertext, ciphertext_encoded, info_data do
     if storage then
       local key, err = self.hash_storage_key(sid)
       if not key then
@@ -1695,8 +1697,22 @@ local function save(self, state, remember)
     end
 
   else
-    local revocation = get_exchange_storage(self)
     local old_sid = meta.sid
+    if meta.cached and old_sid and not get_exchange_storage(self) then
+      -- the session was opened with a cached revocation lookup, and it may have
+      -- been revoked elsewhere, so check that it is not before it is exchanged
+      -- (with exchange once, claiming the exchange checks it)
+      local revoked, err = is_session_revoked(self, old_sid, cookie_name, true)
+      if err then
+        return nil, err
+      end
+
+      if revoked then
+        return nil, "session revoked"
+      end
+    end
+
+    local revocation = get_exchange_storage(self)
     if revocation and old_sid then
       local old_key, err = self.hash_storage_key(old_sid)
       if not old_key then

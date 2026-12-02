@@ -379,6 +379,11 @@ seconds. Store unavailability is cached for `revocation_error_cache_ttl`
 seconds: `"open"` caches not-revoked, and `"closed"` caches the error, so a
 burst of requests does not retry the store on every lookup.
 
+A session revoked on another worker or server can still be read and touched
+until the cached lookup expires, but when a session that was opened with a
+cached lookup is saved, the store is checked first, so that the save cannot
+exchange a revoked session for a new one.
+
 `session:destroy` (including a last-audience `session:logout`) runs the same
 cached lookup first. A cached `true` means the identifier is already revoked
 and no store write is made, and a cached error is returned without contacting
