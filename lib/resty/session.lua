@@ -2383,6 +2383,56 @@ local function get_remember(self)
 end
 
 
+-- With `revoke`, the other audiences of a session are checked before they are
+-- copied to a new remember cookie: a request checks only its own audience, and
+-- a remember cookie created after a revocation would otherwise carry a revoked
+-- audience for longer than the revocation is kept. The current audience was
+-- checked when the session was opened (or is a new login).
+local function drop_revoked_audiences(self)
+  if not self.revoke_kinds or not get_remember(self) then
+    return true
+  end
+
+  if not self.remember_meta then
+    open(self, true, true)
+  end
+
+  local remember_meta = self.remember_meta
+  if remember_meta and remember_meta.creation_time then
+    -- the remember cookie exists, and was checked when it was created
+    return true
+  end
+
+  local data = self.data
+  local data_index = self.data_index
+  local info_data = self.info and self.info.data
+  for i = #data, 1, -1 do
+    if i ~= data_index then
+      local entry = data[i]
+      local revoked, err = is_entry_revoked(self, entry)
+      if err then
+        return nil, err
+      end
+
+      if revoked then
+        remove(data, i)
+        if info_data then
+          info_data[entry[2]] = nil
+        end
+
+        if i < data_index then
+          data_index = data_index - 1
+        end
+      end
+    end
+  end
+
+  self.data_index = data_index
+
+  return true
+end
+
+
 local function set_property_header(self, property_header, set_header)
   local name = HEADERS[property_header]
   if not name then
@@ -3078,7 +3128,13 @@ function metatable:save()
     return nil, STALE_ERROR
   end
 
-  local ok, err, stale = save(self)
+  local ok, err = drop_revoked_audiences(self)
+  if not ok then
+    return nil, err
+  end
+
+  local stale
+  ok, err, stale = save(self)
   if not ok then
     if stale then
       self.state = STATE_STALE
