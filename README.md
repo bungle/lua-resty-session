@@ -222,6 +222,9 @@ http {
         * [session:get_property](#sessionget_property)
         * [session:set_remember](#sessionset_remember)
         * [session:get_remember](#sessionget_remember)
+        * [session:is_existing](#sessionis_existing)
+        * [session:is_stale](#sessionis_stale)
+        * [session:is_closed](#sessionis_closed)
         * [session:clear_request_cookie](#sessionclear_request_cookie)
         * [session:set_headers](#sessionset_headers)
         * [session:set_request_headers](#sessionset_request_headers)
@@ -455,7 +458,8 @@ With `exchange_once = true`, a session can be exchanged only once:
 - The old session can still be read until `stale_ttl` passes, so that requests
   that were sent with the old cookie at the same time keep working, but it
   cannot be saved anymore. `session:refresh` and `session:touch` of such a
-  session return `true` without sending a cookie.
+  session return `true` without sending a cookie. `session:is_stale` tells
+  whether the session is known to be stale.
 - After `stale_ttl` the old session is rejected.
 - `session:destroy` (and `session:logout` when it destroys the last audience)
   also revokes the sessions that the destroyed session was exchanged for, so a
@@ -1081,7 +1085,7 @@ When `remember` is enabled, it will also issue a new persistent cookie and
 possibly save the data in backend store. It returns `true` when session was saved.
 Otherwise, it returns `nil` and an error message. With `exchange_once` enabled,
 the error message is `"session is stale"` when another request has already
-saved (exchanged) the session.
+saved (exchanged) the session (see [session:is_stale](#sessionis_stale)).
 
 ```lua
 local session = require "resty.session".new()
@@ -1343,6 +1347,63 @@ Get state of persistent sessions.
 local session, err, exists = require "resty.session".open()
 if exists then
   local remember = session.get_remember()
+end
+```
+
+
+### session:is_existing
+
+**syntax:** *existing = session:is_existing()*
+
+Returns `true` when the request carried an existing session, that is when
+`session:open` succeeded (the same as the `exists` value returned by
+`session.open` and `session.start`), otherwise `false`. It keeps returning
+`true` after the session is saved, logged out, or destroyed, and stays `false`
+when a new session is saved.
+
+```lua
+local session = require "resty.session".start()
+if not session:is_existing() then
+  -- the user did not have a session before this request
+end
+```
+
+
+### session:is_stale
+
+**syntax:** *stale = session:is_stale()*
+
+Returns `true` when the session is known to be stale, that is when another
+request has already exchanged (saved) it with `exchange_once` enabled,
+otherwise `false`. A stale session can still be read, logged out, and
+destroyed, but `session:save` returns `nil, "session is stale"`, and
+`session:touch` and `session:refresh` return `true` without sending a cookie.
+
+With server-side storage, a session is only known to be stale after it is
+saved, touched, or refreshed, so `false` does not mean that no other request
+has exchanged it.
+
+```lua
+local session = require "resty.session".start()
+if session:is_stale() then
+  -- another request has the new session cookie
+end
+```
+
+
+### session:is_closed
+
+**syntax:** *closed = session:is_closed()*
+
+Returns `true` when the session is closed (destroyed, logged out from its last
+audience, or closed), otherwise `false`. Most methods raise an error when they
+are called on a closed session.
+
+```lua
+local session = require "resty.session".open()
+session:logout()
+if not session:is_closed() then
+  -- logged out from one audience, the session has other audiences
 end
 ```
 

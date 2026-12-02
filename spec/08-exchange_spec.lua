@@ -217,6 +217,9 @@ for _, case in ipairs(cases) do
       assert.is_falsy(cookie2)
       assert.equals("session is stale", err)
       assert.is_nil(headers["Set-Cookie"])
+      assert.is_false(s1:is_stale())
+      assert.is_true(s2:is_stale())
+      assert.is_true(s2:is_existing())
 
       -- the loser can still read the session
       assert.equals("value", s2:get("key"))
@@ -278,8 +281,10 @@ for _, case in ipairs(cases) do
 
       local headers = {}
       session.__set_ngx_header(headers)
+      assert.is_false(s2:is_stale())
       assert.is_true(s2:touch())
       assert.is_nil(headers["Set-Cookie"])
+      assert.is_true(s2:is_stale())
 
       local cookie2, err = save_session(s2)
       assert.is_falsy(cookie2)
@@ -385,6 +390,10 @@ for _, case in ipairs(cases) do
       local s2 = assert(open_session(nil, remember_cookie))
       assert.equals("value", s2:get("key"))
       assert.is_nil(headers2["Set-Cookie"])
+      assert.is_true(s1:is_existing())
+      assert.is_false(s1:is_stale())
+      assert.is_true(s2:is_existing())
+      assert.is_true(s2:is_stale())
 
       local cookie2
       cookie2, err = save_session(s2)

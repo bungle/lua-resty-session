@@ -2481,14 +2481,52 @@ end
 
 
 ---
--- Open a session.
+-- Check whether the request carried an existing session.
 --
--- This can be used to open a session.
+-- Returns `true` when `session:open` succeeded (the same as the `exists`
+-- value of `session.open` and `session.start`), and keeps returning it after
+-- the session is saved, logged out, or destroyed.
 --
--- @function instance:open
--- @treturn true|nil ok
--- @treturn string error message
-function metatable:open()
+-- @function instance:is_existing
+-- @treturn boolean `true` when the session existed before the request, otherwise `false`
+function metatable:is_existing()
+  return self.existing
+end
+
+
+---
+-- Check whether the session is stale.
+--
+-- A stale session was exchanged by another request (with `exchange_once`).
+-- It can still be read, touched, refreshed, logged out, and destroyed, but
+-- not saved: `session:save` returns `nil, "session is stale"`, and
+-- `session:touch` and `session:refresh` do nothing.
+--
+-- With server-side storage, a session is only known to be stale after it is
+-- saved, touched, or refreshed, so `false` does not mean that no other
+-- request has exchanged it.
+--
+-- @function instance:is_stale
+-- @treturn boolean `true` when the session is known to be stale, otherwise `false`
+function metatable:is_stale()
+  return self.state == STATE_STALE
+end
+
+
+---
+-- Check whether the session is closed.
+--
+-- A session is closed after it is destroyed, logged out (from its last
+-- audience), or closed, and can no longer be used.
+--
+-- @function instance:is_closed
+-- @treturn boolean `true` when the session is closed, otherwise `false`
+function metatable:is_closed()
+  return self.state == STATE_CLOSED
+end
+
+
+local function open_session(self)
   local exists, err, audience_error = open(self)
   if exists then
     return true
@@ -2529,6 +2567,21 @@ function metatable:open()
   end
 
   return true
+end
+
+
+---
+-- Open a session.
+--
+-- This can be used to open a session.
+--
+-- @function instance:open
+-- @treturn true|nil ok
+-- @treturn string error message
+function metatable:open()
+  local ok, err = open_session(self)
+  self.existing = ok == true
+  return ok, err
 end
 
 
@@ -3350,6 +3403,7 @@ function session.new(configuration)
     request_headers            = request_headers,
     response_headers           = response_headers,
     state                      = STATE_NEW,
+    existing                   = false,
     meta                       = DUMMY_META,
     remember_meta              = DUMMY_REMEMBER_META,
     info                       = info,
