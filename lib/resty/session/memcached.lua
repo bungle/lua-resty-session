@@ -155,6 +155,20 @@ local function ADD(self, memc, name, key, value, ttl, current_time)
 end
 
 
+local function REPLACE(self, memc, name, key, value, ttl, current_time)
+  local ok, err = memc:replace(get_name(self, name, key), value, get_exptime(ttl, current_time))
+  if ok then
+    return true
+  end
+
+  if err == "NOT_STORED" then
+    return false
+  end
+
+  return nil, err
+end
+
+
 local function GET(self, memc, name, key)
   local res, _, err = memc:get(get_name(self, name, key))
   if err then
@@ -290,6 +304,22 @@ end
 -- @treturn string error message
 function metatable:add(...)
   return exec(self, ADD, ...)
+end
+
+
+---
+-- Store session data only if the key exists.
+--
+-- @function instance:replace
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when replaced, `false` when the key does not exist
+-- @treturn string error message
+function metatable:replace(...)
+  return exec(self, REPLACE, ...)
 end
 
 

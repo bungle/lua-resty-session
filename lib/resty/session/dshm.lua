@@ -141,6 +141,24 @@ local function ADD(self, dshmc, name, key, value, ttl)
 end
 
 
+-- dshm has no replace command, so this is not atomic: a key deleted between
+-- the get and the set is written again
+local function REPLACE(self, dshmc, name, key, value, ttl)
+  local key_name = get_name(self, name, key)
+  local res = dshmc:get(key_name)
+  if not res or res == null then
+    return false
+  end
+
+  local ok, err = dshmc:set(key_name, value, ttl)
+  if not ok then
+    return nil, err
+  end
+
+  return true
+end
+
+
 local function GET(self, dshmc, name, key)
   local res, err = dshmc:get(get_name(self, name, key))
   if err then
@@ -259,6 +277,24 @@ end
 -- @treturn string error message
 function metatable:add(...)
   return exec(self, ADD, ...)
+end
+
+
+---
+-- Store session data only if the key exists.
+--
+-- This is not atomic, as dshm has no replace command.
+--
+-- @function instance:replace
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when replaced, `false` when the key does not exist
+-- @treturn string error message
+function metatable:replace(...)
+  return exec(self, REPLACE, ...)
 end
 
 

@@ -27,10 +27,16 @@ local function extract_cookie(cookies)
 end
 
 
--- a shm storage that counts the reads that reach it
-local function counting_storage()
+-- a shm storage that counts the reads that reach it, optionally with replace
+local function counting_storage(with_replace)
   local shm = utils.load_storage("shm", { shm = { prefix = "storage-cache" } })
   local storage = { gets = 0 }
+
+  if with_replace then
+    function storage.replace(_, ...)
+      return shm:replace(...)
+    end
+  end
 
   function storage.get(_, ...)
     storage.gets = storage.gets + 1
@@ -58,10 +64,10 @@ describe("Storage cache", function()
   local storage
 
   -- a fresh module, so that the worker-local cache starts empty
-  local function load_session(overrides)
+  local function load_session(overrides, with_replace)
     package.loaded["resty.session"] = nil
     session = require "resty.session"
-    storage = counting_storage()
+    storage = counting_storage(with_replace)
     local configuration = {
       cookie_name = cookie_name,
       secret = "storage-cache", -- the same keys after the module is loaded again
@@ -170,6 +176,18 @@ describe("Storage cache", function()
     assert.equals(1, storage.gets) -- the info save checks that the session still exists
   end)
 
+  it("updates the cache when the session info is saved with a storage that implements replace", function()
+    load_session(nil, true)
+    local cookie = create()
+
+    local s = assert(open(cookie))
+    s.info:set("info_key", "info_value")
+    assert.is_true(s.info:save())
+
+    assert.equals("info_value", assert(open(cookie)).info:get("info_key"))
+    assert.equals(0, storage.gets) -- replace checks that the session still exists
+  end)
+
   -- another worker destroys the session: only the storage changes
   local function destroy_elsewhere(cookie)
     local header = utils.decode_base64url(cookie:sub(1, 110))
@@ -206,6 +224,22 @@ describe("Storage cache", function()
       assert.is_nil(open(cookie))
     end)
 
+    it("does not save the info of a session that another worker destroyed, with replace, exchange_once=" .. tostring(exchange_once), function()
+      load_session({ exchange_once = exchange_once }, true)
+      local cookie = create()
+      destroy_elsewhere(cookie)
+
+      local s = assert(open(cookie)) -- from the cache
+      s.info:set("info_key", "info_value")
+      local ok, err = s.info:save()
+      assert.is_nil(ok)
+      assert.equals("unable to load session", err)
+      assert.equals(0, storage.gets)
+
+      load_session({ storage_cache_ttl = 0 }) -- another worker without the cache
+      assert.is_nil(open(cookie))
+    end)
+
     it("does not save the info of a session that another worker destroyed, exchange_once=" .. tostring(exchange_once), function()
       load_session({ exchange_once = exchange_once })
       local cookie = create()
@@ -221,6 +255,20 @@ describe("Storage cache", function()
       assert.is_nil(open(cookie))
     end)
   end
+
+  it("does not save the info of a session destroyed after it was opened, with replace", function()
+    load_session({ storage_cache_ttl = 0 }, true)
+    local cookie = create()
+
+    local s = assert(open(cookie)) -- from the storage
+    destroy_elsewhere(cookie)
+
+    s.info:set("info_key", "info_value")
+    local ok, err = s.info:save()
+    assert.is_nil(ok)
+    assert.equals("unable to load session", err)
+    assert.is_nil(open(cookie))
+  end)
 
   it("does not change exchange once", function()
     load_session({ exchange_once = true })

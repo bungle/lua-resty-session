@@ -583,10 +583,12 @@ their cached data until `storage_cache_ttl` passes:
   passed
 
 Writes do not trust the cache: when a session that was read from the cache is
-saved, or its info is saved, the storage is checked first, so that a session
-destroyed (or expired) elsewhere is not brought back or exchanged for a new
-session. This costs one storage read per save, and saves are rare compared to
-reads (by default a refreshed session is saved after 45 minutes).
+saved, the storage is checked first, so that a session destroyed (or expired)
+elsewhere is not exchanged for a new session. This costs one storage read per
+save, and saves are rare compared to reads (by default a refreshed session is
+saved after 45 minutes). `session.info:save` replaces the session in the
+storage only if it still exists, so it does not bring back a destroyed session
+(with the built-in storages this needs no extra read).
 
 Use a `storage_cache_ttl` that is short compared to how quickly a logout needs
 to take effect everywhere, e.g. `5` seconds. The cache is disabled by default.
@@ -1542,6 +1544,12 @@ end
 
 Save information. Only updates backend storage. Does not send a new cookie (except with cookie storage).
 
+The session is only replaced in the storage if it still exists, so saving the
+information of a session that was destroyed elsewhere (e.g. a logout on another
+server) returns `nil, "unable to load session"` instead of bringing the session
+back. This is atomic with all the built-in storages except `file` and `dshm`,
+which check that the session exists just before they write it.
+
 ```lua
 local session = require "resty.session".new()
 session.info:set("last-access", ngx.now())
@@ -1725,6 +1733,26 @@ end
 -- @treturn true|false|nil `true` when added, `false` when the key already exists
 -- @treturn string error message
 function metatable:add(name, key, value, ttl, current_time)
+  -- NYI
+end
+
+
+---
+-- Store session data only if the key exists (atomically when the storage
+-- supports it). Optional: used by `session.info:save`, so that it does not
+-- bring back a session that was destroyed (or that expired) elsewhere. Without
+-- it, `session.info:save` checks that the session exists before it sets it, when
+-- the session was read from the storage cache.
+--
+-- @function instance:replace
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when replaced, `false` when the key does not exist
+-- @treturn string error message
+function metatable:replace(name, key, value, ttl, current_time)
   -- NYI
 end
 

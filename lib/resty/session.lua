@@ -1823,13 +1823,26 @@ local function save_info(self, data, remember)
 
   local current_time = time()
   local storage = self.storage
-  local ok, err = check_cached_session(storage, cookie_name, key, meta, current_time)
-  if not ok then
-    return nil, err
+  local store_ttl = get_store_ttl(self, remember, current_time, meta.creation_time, meta.rolling_offset)
+  local ok
+  if storage.replace then
+    -- only replaced when the session exists, so that a session destroyed (or
+    -- expired) elsewhere is not brought back
+    ok, err = storage:replace(cookie_name, key, data, store_ttl, current_time)
+    if ok == false then
+      storage_cache_delete(cookie_name, key)
+      return nil, "unable to load session"
+    end
+
+  else
+    ok, err = check_cached_session(storage, cookie_name, key, meta, current_time)
+    if not ok then
+      return nil, err
+    end
+
+    ok, err = storage:set(cookie_name, key, data, store_ttl, current_time)
   end
 
-  local store_ttl = get_store_ttl(self, remember, current_time, meta.creation_time, meta.rolling_offset)
-  ok, err = storage:set(cookie_name, key, data, store_ttl, current_time)
   if not ok then
     return nil, errmsg(err, "unable to store session info")
   end

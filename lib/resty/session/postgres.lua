@@ -58,6 +58,7 @@ local DEFAULT_TABLE = "sessions"
 
 local SET = "INSERT INTO %s (sid, name, data, exp) VALUES ('%s', '%s', '%s', TO_TIMESTAMP(%d) AT TIME ZONE 'UTC') ON CONFLICT (sid) DO UPDATE SET data = EXCLUDED.data, exp = EXCLUDED.exp"
 local ADD = "INSERT INTO %s AS t (sid, name, data, exp) VALUES ('%s', '%s', '%s', TO_TIMESTAMP(%d) AT TIME ZONE 'UTC') ON CONFLICT (sid) DO UPDATE SET name = EXCLUDED.name, data = EXCLUDED.data, exp = EXCLUDED.exp WHERE t.exp < TO_TIMESTAMP(%d) AT TIME ZONE 'UTC' RETURNING sid"
+local REPLACE = "UPDATE %s SET data = '%s', exp = TO_TIMESTAMP(%d) AT TIME ZONE 'UTC' WHERE sid = '%s' AND exp >= TO_TIMESTAMP(%d) AT TIME ZONE 'UTC' RETURNING sid"
 local SET_META_PREFIX = "INSERT INTO %s (aud, sub, sid) VALUES "
 local SET_META_VALUES = "('%s', '%s', '%s')"
 local SET_META_SUFFIX = " ON CONFLICT DO NOTHING"
@@ -189,6 +190,27 @@ end
 -- @treturn string error message
 function metatable:add(name, key, value, ttl, current_time)
   local res, err = exec(self, fmt(ADD, self.table, key, name, value, ttl + current_time, current_time))
+  if not res then
+    return nil, err
+  end
+
+  return res[1] ~= nil
+end
+
+
+---
+-- Store session data only if the key exists.
+--
+-- @function instance:replace
+-- @tparam string name cookie name
+-- @tparam string key session key
+-- @tparam string value session value
+-- @tparam number ttl session ttl
+-- @tparam number current_time current time
+-- @treturn true|false|nil `true` when replaced, `false` when the key does not exist
+-- @treturn string error message
+function metatable:replace(name, key, value, ttl, current_time) -- luacheck: ignore
+  local res, err = exec(self, fmt(REPLACE, self.table, value, ttl + current_time, key, current_time))
   if not res then
     return nil, err
   end
