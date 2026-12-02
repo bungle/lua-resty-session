@@ -1149,6 +1149,14 @@ This can be used to open a session. It returns `true` when
 session was opened and validated. Otherwise, it returns `nil` and
 an error message.
 
+With cookie session [revocation](#session-revocation-configuration), the error
+message is `"session revoked"` for a revoked session, and `"session reused"`
+when [reuse detection](#reuse-detection) found that an exchanged session was
+used again after `stale_ttl` and revoked the sessions exchanged from it. When
+the revocation storage fails and `revocation_fail_mode` is `"closed"`, the
+message starts with `"unable to check session revocation"`, or with
+`"unable to revoke reused session"` while a reused session is revoked.
+
 ```lua
 local session = require "resty.session".new()
 local ok, err = session:open()

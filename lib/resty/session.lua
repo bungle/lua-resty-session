@@ -2714,6 +2714,11 @@ end
 --
 -- This can be used to open a session.
 --
+-- With cookie session revocation the error message is `"session revoked"` for a
+-- revoked session, and `"session reused"` when reuse detection found that an
+-- exchanged session was used again after `stale_ttl` and revoked the sessions
+-- exchanged from it.
+--
 -- @function instance:open
 -- @treturn true|nil ok
 -- @treturn string error message

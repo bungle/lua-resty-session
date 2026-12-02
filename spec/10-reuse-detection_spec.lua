@@ -45,11 +45,16 @@ end
 describe("session: reuse detection", function()
   local records
   local fail_sets
+  local fail_gets
+  local race_once
   local sets
 
   -- a revocation storage that keeps its records in a table
   local store = {
     get = function(_, _, key)
+      if fail_gets then
+        return nil, "connection refused"
+      end
       return records[key]
     end,
     set = function(_, _, key, value)
@@ -61,6 +66,12 @@ describe("session: reuse detection", function()
       return true
     end,
     add = function(_, _, key, value)
+      if race_once then
+        -- another request exchanges the session just before this one claims it
+        race_once = nil
+        records[key] = "9999999999:raced"
+        return false
+      end
       if records[key] then
         return false
       end
@@ -72,6 +83,8 @@ describe("session: reuse detection", function()
   local function initialize(overrides)
     records = {}
     fail_sets = nil
+    fail_gets = nil
+    race_once = nil
     sets = 0
     local conf = {
       cookie_name = cookie_name,
@@ -295,6 +308,81 @@ describe("session: reuse detection", function()
     -- the old remember cookie is not accepted, and takes the new one with it
     assert.is_nil(restore(remember_cookie))
     assert.is_nil(restore(rotated_remember_cookie))
+  end)
+
+  it("does not revoke the chain again once it is cached as revoked", function()
+    initialize({ revocation_cache_ttl = 60 })
+    local original = login()
+    local thief = rotate(original)
+
+    -- the worker cache holds the time of the exchange, so stale ttl has to pass
+    ngx.sleep(3)
+
+    assert_rejected(original, "session reused")
+    local sets_after_revoke = sets
+
+    -- cached as revoked, so it is neither revoked again nor reported as reused
+    assert_rejected(original, "session revoked")
+    assert_rejected(thief, "session revoked")
+    assert.equals(sets_after_revoke, sets)
+  end)
+
+  it("detects a reuse from the cached time of the exchange", function()
+    initialize({ revocation_cache_ttl = 60 })
+    local original = login()
+    local thief = rotate(original)
+
+    -- cached as exchanged, and readable until stale ttl passes
+    local s = assert(open(original))
+    s:close()
+
+    ngx.sleep(3)
+
+    assert_rejected(original, "session reused")
+    assert_rejected(thief, "session revoked")
+  end)
+
+  it("follows the chain when the session is exchanged while it is revoked", function()
+    local original = login()
+    local s = assert(open(original))
+
+    race_once = true
+    session.__set_ngx_header({})
+    assert.is_true(s:destroy())
+
+    -- the session, and the end of the chain that the race left behind
+    local marks = 0
+    for _, value in pairs(records) do
+      if value == "1" then
+        marks = marks + 1
+      end
+    end
+    assert.equals(2, marks)
+  end)
+
+  it("fails the logout when the store cannot be read in closed fail mode", function()
+    local original = login()
+    local s = assert(open(original))
+
+    fail_gets = true
+    session.__set_ngx_header({})
+    local ok, err = s:destroy()
+    assert.is_nil(ok)
+    assert.equals("unable to mark session revoked (connection refused)", err)
+
+    fail_gets = nil
+    assert.is_true(s:destroy())
+    assert_rejected(original, "session revoked")
+  end)
+
+  it("lets the logout go on when the store cannot be read in open fail mode", function()
+    initialize({ revocation_fail_mode = "open" })
+    local original = login()
+    local s = assert(open(original))
+
+    fail_gets = true
+    session.__set_ngx_header({})
+    assert.is_true(s:destroy())
   end)
 
   it("requires exchange once", function()
