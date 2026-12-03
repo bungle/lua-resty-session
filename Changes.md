@@ -30,6 +30,11 @@ All notable changes to `lua-resty-session` will be documented in this file.
   The remember cookie is cleared also when it cannot be read
 - fix(session): `session:touch` of a storage session with `exchange_once` sent the cookie when
   the exchange could not be checked; now it returns the error
+- fix(session): a session whose data could not be decrypted (or decoded) kept the metadata
+  of the cookie after `session:open` failed, so a save continued the old session (its creation
+  time, and with `exchange_once` its exchange) instead of starting a new one
+- fix(session): when the save of `session:logout` of one audience failed, the audience was
+  already removed from the session, so a retry logged out another audience
 - fix(session): `session:logout` of the last audience of a session that has several audiences
   raised an error with remember enabled ("attempt to index a nil value"), unless the session
   was restored from the remember cookie on the same request, or with `enforce_same_subject`

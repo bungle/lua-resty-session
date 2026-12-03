@@ -636,6 +636,37 @@ describe("storage errors", function()
     assert.equals("unable to check session exchange (connection refused)", err)
   end)
 
+  it("logout of one audience keeps the audience when the save fails", function()
+    local store = failing_store("logout")
+    session.init({
+      cookie_name = cookie_name,
+      storage = store,
+    })
+    session.__set_ngx_var({})
+    local cookie = create_session_with_two_audiences()
+
+    local s = assert(open_audience(cookie, "a2"))
+    store.failing.set = true
+    session.__set_ngx_header({})
+    local ok, err = s:logout()
+    assert.is_nil(ok)
+    assert.equals("unable to store session data (connection refused)", err)
+    assert.equals("a2", s:get_audience())
+    assert.equals("value2", s:get("key"))
+
+    -- a retry logs out the same audience
+    store.failing.set = nil
+    local headers = {}
+    session.__set_ngx_header(headers)
+    assert.is_true(s:logout())
+    cookie = extract_cookie(headers["Set-Cookie"])
+    assert(open_audience(cookie, "a1"))
+    local s2
+    s2, err = open_audience(cookie, "a2")
+    assert.is_nil(s2)
+    assert.equals("missing session audience", err)
+  end)
+
   it("destroy clears a remember cookie that cannot be read", function()
     local store = failing_store("remember")
     session.init({

@@ -18,6 +18,7 @@ local tonumber = tonumber
 local select = select
 local assert = assert
 local remove = table.remove
+local insert = table.insert
 local header = ngx.header
 local error = error
 local time = ngx.time
@@ -1269,6 +1270,19 @@ local function get_property(self, name)
 end
 
 
+-- a session that does not open is a new session, also when it fails after its
+-- metadata was read
+local function open_failed(self, remember, err)
+  if remember then
+    self.remember_meta = DUMMY_REMEMBER_META
+  else
+    self.meta = DUMMY_META
+  end
+
+  return nil, err
+end
+
+
 local function derive_aes_key(ikm, sid, remember_safety)
   if remember_safety then
     return derive_aes_gcm_256_key_and_iv(ikm, sid, remember_safety)
@@ -1616,26 +1630,26 @@ local function open(self, remember, meta_only)
 
   local aes_key, err, iv = derive_aes_key(ikm, sid, remember and self.remember_safety)
   if not aes_key then
-    return nil, errmsg(err, "unable to derive session decryption key")
+    return open_failed(self, remember, errmsg(err, "unable to derive session decryption key"))
   end
 
   local aad = sub(header_decoded, 1, HEADER_TAG_SIZE)
   local plaintext, err = decrypt_aes_256_gcm(aes_key, iv, ciphertext, aad, tag)
   if not plaintext then
-    return nil, errmsg(err, "unable to decrypt session data")
+    return open_failed(self, remember, errmsg(err, "unable to decrypt session data"))
   end
 
   local data do
     if has_flag(flags, FLAG_DEFLATE) then
       plaintext, err = inflate(plaintext)
       if not plaintext then
-        return nil, errmsg(err, "unable to inflate session data")
+        return open_failed(self, remember, errmsg(err, "unable to inflate session data"))
       end
     end
 
     data, err = decode_data(plaintext, self.revoke_kinds, creation_time)
     if not data then
-      return nil, errmsg(err, "unable to json decode session data")
+      return open_failed(self, remember, errmsg(err, "unable to json decode session data"))
     end
   end
 
@@ -1648,7 +1662,7 @@ local function open(self, remember, meta_only)
       if remember or entry[2] == audience then
         local entry_revoked, err = is_entry_revoked(self, entry)
         if err then
-          return nil, err
+          return open_failed(self, remember, err)
         end
 
         if entry_revoked then
@@ -1663,13 +1677,7 @@ local function open(self, remember, meta_only)
     end
 
     if audience_revoked and #data == 0 then
-      if remember then
-        self.remember_meta = DUMMY_REMEMBER_META
-      else
-        self.meta = DUMMY_META
-      end
-
-      return nil, "session revoked"
+      return open_failed(self, remember, "session revoked")
     end
   end
 
@@ -2008,6 +2016,23 @@ local function save(self, state, remember)
     end
 
   else
+    -- the cookies are built before the exchange is claimed, so that nothing
+    -- fails after the claim
+    local old_data_size = meta.data_size
+    if old_data_size then
+      local old_cookie_chunks = calculate_cookie_chunks(cookie_name_size, old_data_size)
+      if old_cookie_chunks and old_cookie_chunks > cookie_chunks then
+        for i = cookie_chunks + 1, old_cookie_chunks do
+          local name = fmt("%s%d", cookie_name, i)
+          local cookie_data = fmt("%s=%s%s", name, cookie_flags, COOKIE_EXPIRE_FLAGS)
+          cookies, err = merge_cookies(cookies, cookie_name_size + 1, name, cookie_data)
+          if not cookies then
+            return nil, err
+          end
+        end
+      end
+    end
+
     local old_sid = meta.sid
     if meta.cached and old_sid and not get_exchange_storage(self) then
       -- the session was opened with a cached revocation lookup, and it may have
@@ -2051,20 +2076,6 @@ local function save(self, state, remember)
       end
     end
 
-    local old_data_size = meta.data_size
-    if old_data_size then
-      local old_cookie_chunks = calculate_cookie_chunks(cookie_name_size, old_data_size)
-      if old_cookie_chunks and old_cookie_chunks > cookie_chunks then
-        for i = cookie_chunks + 1, old_cookie_chunks do
-          local name = fmt("%s%d", cookie_name, i)
-          local cookie_data = fmt("%s=%s%s", name, cookie_flags, COOKIE_EXPIRE_FLAGS)
-          cookies, err = merge_cookies(cookies, cookie_name_size + 1, name, cookie_data)
-          if not cookies then
-            return nil, err
-          end
-        end
-      end
-    end
   end
 
   header["Set-Cookie"] = cookies
@@ -3327,10 +3338,13 @@ function metatable:logout()
   end
 
   local data_index = self.data_index
+  local entry = data[data_index]
+  local audience = entry[2]
   local info_store = self.info
   local info_data = info_store and info_store.data
+  local audience_info
   if info_data then
-    local audience = data[data_index][2]
+    audience_info = info_data[audience]
     info_data[audience] = nil
     if table_is_empty(info_data) then
       info_store.data = false
@@ -3346,6 +3360,14 @@ function metatable:logout()
 
   local ok, err, stale = save(self, STATE_CLOSED)
   if not ok then
+    -- the audience is not logged out, so put it back
+    insert(data, data_index, entry)
+    self.data_index = data_index
+    if info_data then
+      info_data[audience] = audience_info
+      info_store.data = info_data
+    end
+
     if stale then
       self.state = STATE_STALE
     end
