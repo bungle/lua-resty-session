@@ -691,6 +691,42 @@ describe("Session", function()
     end)
   end
 
+  describe("session that does not open", function()
+    local cookie_name = "broken_cookie"
+
+    it("is a new session also when its data cannot be decrypted", function()
+      session.init({ cookie_name = cookie_name, absolute_timeout = 60 })
+      local headers = {}
+      session.__set_ngx_header(headers)
+      local s = session.new()
+      s:set("key", "value")
+      assert(s:save())
+      local cookie = extract_cookie(cookie_name, headers["Set-Cookie"])
+
+      -- the payload is not covered by the message authentication code of the
+      -- header, so the session fails when it is decrypted
+      local payload_char = cookie:sub(-1)
+      cookie = cookie:sub(1, -2) .. (payload_char == "A" and "B" or "A")
+
+      ngx.sleep(1)
+      session.__set_ngx_var({ ["cookie_" .. cookie_name] = cookie })
+      s = session.new()
+      local ok, err = s:open()
+      assert.is_nil(ok)
+      assert.matches("unable to decrypt session data", err)
+      assert.is_nil(s:get_property("id"))
+
+      -- and it is saved as a new session
+      headers = {}
+      session.__set_ngx_header(headers)
+      assert(s:save())
+      session.__set_ngx_var({ ["cookie_" .. cookie_name] = extract_cookie(cookie_name, headers["Set-Cookie"]) })
+      s = session.new()
+      assert(s:open())
+      assert.equals(60, s:get_property("absolute-timeout"))
+    end)
+  end)
+
   describe("session sid and issuer", function()
     local cookie_name = "sid_cookie"
     local remember_cookie_name = "sid_remember_cookie"
