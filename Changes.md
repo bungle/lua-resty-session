@@ -17,8 +17,19 @@ All notable changes to `lua-resty-session` will be documented in this file.
 ### Changed
 - fix(session): `session:logout` of one audience no longer creates a remember cookie when the
   session does not have one (it still rewrites an existing remember cookie without the audience)
+- fix(session): `revocation_fail_mode` only decides whether a session is trusted when the
+  revocation storage cannot be read. With `"open"`, a failed revocation write on
+  `session:destroy` (and `session:logout` of the last audience) is now returned as an error,
+  and with `exchange_once` a save fails when the exchange record cannot be written (it was
+  saved without the record)
 
 ### Fixed
+- fix(session): `session:destroy` with `revocation_fail_mode = "closed"` did not clear the
+  cookies when the session could not be revoked, so the user stayed logged in; now the
+  cookies are cleared and the session closed, and the error is returned (also with `"open"`).
+  The remember cookie is cleared also when it cannot be read
+- fix(session): `session:touch` of a storage session with `exchange_once` sent the cookie when
+  the exchange could not be checked; now it returns the error
 - fix(session): `session:logout` of the last audience of a session that has several audiences
   raised an error with remember enabled ("attempt to index a nil value"), unless the session
   was restored from the remember cookie on the same request, or with `enforce_same_subject`

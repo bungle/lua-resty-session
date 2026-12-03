@@ -998,7 +998,7 @@ local function mark_session_revoked(self, remember, meta)
     local ttl = get_store_ttl(self, remember, current_time, meta.creation_time) + self.stale_ttl
     local ok, err = revoke_exchanges(self, revocation, cookie_name, key, current_time, ttl)
     if not ok then
-      return handle_revocation_error(self, err, "unable to mark session revoked")
+      return nil, errmsg(err, "unable to mark session revoked")
     end
 
     return true
@@ -1029,7 +1029,7 @@ local function mark_session_revoked(self, remember, meta)
       revocation_error_cache_set(self, cookie_name, key, value, error_cache_ttl)
     end
 
-    return handle_revocation_error(self, err, "unable to mark session revoked")
+    return nil, errmsg(err, "unable to mark session revoked")
   end
 
   local cache_ttl = self.revocation_cache_ttl
@@ -2040,11 +2040,8 @@ local function save(self, state, remember)
       claimed, err = claim_exchange(self, revocation, cookie_name, old_key, new_key, current_time,
                                     get_cookie_exchange_ttl(self, remember, meta, current_time))
       if claimed == nil then
-        local ok
-        ok, err = handle_revocation_error(self, err, "unable to claim session exchange")
-        if not ok then
-          return nil, err
-        end
+        -- without the exchange record the session could be exchanged again
+        return nil, errmsg(err, "unable to claim session exchange")
 
       elseif not claimed then
         return nil, STALE_ERROR, true
@@ -2164,6 +2161,10 @@ local function save_info(self, data, remember)
 end
 
 
+-- Clears the cookie of the session and closes it, and revokes (cookie sessions)
+-- or deletes (storage sessions) the session. The cookie is cleared and the
+-- session closed also when the session cannot be revoked or deleted, and then
+-- that error is returned.
 local function destroy(self, remember)
   local cookie_name
   local meta
@@ -2177,11 +2178,6 @@ local function destroy(self, remember)
 
   local cookie_name_size = #cookie_name
   local storage = self.storage
-
-  local ok, err = mark_session_revoked(self, remember, meta)
-  if not ok then
-    return nil, err
-  end
 
   local cookie_chunks = 1
   local data_size = meta.data_size
@@ -2211,35 +2207,49 @@ local function destroy(self, remember)
     end
   end
 
+  local ok, revoke_err = mark_session_revoked(self, remember, meta)
+  if ok then
+    revoke_err = nil
+  end
+
   if storage then
     local sid = meta.sid
     if sid then
       local key, err = self.hash_storage_key(sid)
       if not key then
-        return nil, err
-      end
+        revoke_err = revoke_err or err
 
-      local store_metadata = get_store_metadata(self)
-      if get_exchange_storage(self) then
-        local ok, err = revoke_exchanges(self, storage, cookie_name, key, time(),
-                                         get_storage_exchange_ttl(self), store_metadata)
-        if not ok then
-          return nil, errmsg(err, "unable to revoke session exchange")
+      else
+        local store_metadata = get_store_metadata(self)
+        if get_exchange_storage(self) then
+          ok, err = revoke_exchanges(self, storage, cookie_name, key, time(),
+                                     get_storage_exchange_ttl(self), store_metadata)
+          if not ok then
+            revoke_err = errmsg(err, "unable to revoke session exchange")
+          end
         end
-      end
 
-      local ok, err = storage:delete(cookie_name, key, meta.timestamp, store_metadata)
-      if not ok then
-        return nil, errmsg(err, "unable to destroy session")
-      end
+        -- when the sessions that it was exchanged for could not be revoked, the
+        -- session is kept, so that a retry with the same cookie revokes them
+        if not revoke_err then
+          ok, err = storage:delete(cookie_name, key, meta.timestamp, store_metadata)
+          if not ok then
+            revoke_err = errmsg(err, "unable to destroy session")
+          end
+        end
 
-      storage_cache_delete(cookie_name, key)
+        storage_cache_delete(cookie_name, key)
+      end
     end
   end
 
   header["Set-Cookie"] = cookies
 
   self.state = STATE_CLOSED
+
+  if revoke_err then
+    return nil, revoke_err
+  end
 
   return true
 end
@@ -3190,14 +3200,15 @@ function metatable:touch()
 
     if err then
       if self.storage then
-        log(WARN, "[session] ", errmsg(err, "unable to check session exchange"))
+        -- the errors of the session storage are errors, as on save
+        return nil, errmsg(err, "unable to check session exchange")
+      end
 
-      else
-        local ok
-        ok, err = handle_revocation_error(self, err, "unable to check session exchange")
-        if not ok then
-          return nil, err
-        end
+      -- a read from the revocation storage follows the revocation fail mode
+      local ok
+      ok, err = handle_revocation_error(self, err, "unable to check session exchange")
+      if not ok then
+        return nil, err
       end
     end
   end
@@ -3382,23 +3393,38 @@ function metatable:destroy()
     return nil, "unable to destroy nonexistent session"
   end
 
+  -- the cookies are cleared also when the sessions cannot be revoked (or
+  -- deleted), and then the first error is returned
   local ok, err = destroy(self)
-  if not ok then
+  if not ok and self.state ~= STATE_CLOSED then
     return nil, err
   end
 
   if get_remember(self) then
     if not self.remember_meta then
-      local remembered = open(self, true, true)
+      local remembered, remember_err = open(self, true, true)
       if not remembered then
-        return true
+        if not var["cookie_" .. self.remember_cookie_name] then
+          if err then
+            return nil, err
+          end
+
+          return true
+        end
+
+        -- the remember cookie could not be read, but it is cleared
+        err = err or remember_err
       end
     end
 
-    ok, err = destroy(self, true)
-    if not ok then
-      return nil, err
+    local remember_ok, remember_err = destroy(self, true)
+    if not remember_ok then
+      err = err or remember_err
     end
+  end
+
+  if err then
+    return nil, err
   end
 
   return true
@@ -3578,7 +3604,7 @@ local session = {
 -- @field response_headers Set of headers to send to downstream, use `id`, `audience`, `subject`, `timeout`, `idling-timeout`, `rolling-timeout`, `absolute-timeout`. E.g. `{ "id", "timeout" }` will set `Session-Id` and `Session-Timeout` response headers when `set_headers` is called.
 -- @field storage Storage is responsible of storing session data, use `nil` or `"cookie"` (data is stored in cookie), `"dshm"`, `"file"`, `"memcached"`, `"mysql"`, `"postgres"`, `"redis"`, or `"shm"`, or give a name of custom module (`"custom-storage"`), or a `table` that implements session storage interface (defaults to `nil`)
 -- @field revocation Storage used for cookie session revocation records, use `nil` or `false` to disable, `"dshm"`, `"file"`, `"memcached"`, `"mysql"`, `"postgres"`, `"redis"`, or `"shm"`, a custom storage module name, or a storage `table` with set and get methods (defaults to `nil`)
--- @field revocation_fail_mode Behavior when the revocation store is unreachable, use `"open"` (treat as not revoked) or `"closed"` (reject the session) (defaults to `"open"`)
+-- @field revocation_fail_mode Whether a session is trusted when the revocation store cannot be read, use `"open"` (treat as not revoked) or `"closed"` (reject the session). The writes return their errors in both modes (defaults to `"open"`)
 -- @field revocation_cache_ttl Worker-local TTL for successful revocation lookups (`true`/`false`); `0` disables (defaults to `5`) (in seconds)
 -- @field revocation_error_cache_ttl Worker-local TTL for revocation store errors; `0` disables (defaults to `5`) (in seconds)
 -- @field dshm Configuration for dshm storage, e.g. `{ prefix = "sessions" }`

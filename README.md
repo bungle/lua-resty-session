@@ -345,7 +345,7 @@ Here are the possible session configuration options:
 | `storage_cache_ttl`         |     `0`      | Worker-local cache TTL for the session data of server-side storage sessions (in seconds), `0` disables it. See [Session Storage Cache](#session-storage-cache).                                                                                                                                      |
 | `storage_cache_size`        |    `1024`    | Worker-local cache size for the session data of server-side storage sessions (set by the first configuration that enables the cache).                                                                                                                                                                |
 | `revocation`                |    `nil`     | Storage used for cookie session revocation records. Use `nil` or `false` to disable, a storage name such as `"shm"`, `"redis"`, `"mysql"`, or `"postgres"`, a custom storage module name, or a storage `table` with `set`/`get` methods.                                                                |
-| `revocation_fail_mode`          |   `"open"`   | Behavior when the revocation store is unreachable, use `"open"` (treat as not revoked) or `"closed"` (reject the session).                                                                                                                                                                           |
+| `revocation_fail_mode`          |   `"open"`   | Whether a session is trusted when the revocation store cannot be read, use `"open"` (treat as not revoked) or `"closed"` (reject the session). Writes return their errors in both modes.                                                                                                             |
 | `revocation_cache_ttl`          |     `5`      | Worker-local cache TTL for successful revocation lookups (`true`/`false`) (in seconds). Set to `0` to disable. This is the maximum stale window before a worker observes a revocation written elsewhere.                                                                                             |
 | `revocation_error_cache_ttl`    |     `5`      | Worker-local cache TTL for revocation store errors (in seconds). Set to `0` to disable. `"open"` caches not-revoked; `"closed"` caches the error.                                                                                                                                                  |
 | `dshm`                      |    `nil`     | Configuration for dshm storage, e.g. `{ prefix = "sessions" }` (see below)                                                                                                                                                                                                                           |
@@ -401,11 +401,17 @@ is cached for the same identifier under `revocation_error_cache_ttl`, so the
 next lookup sees it instead of the store. The revocation mark is a lightweight
 sentinel; no session payload is stored.
 
-Use `revocation_fail_mode` to control behavior when the storage is unavailable:
+Use `revocation_fail_mode` to control whether a session is trusted when the
+revocation storage cannot be read:
 
 - `"open"` (default): log a warning and treat the session as not revoked.
-  Destroy still clears the cookie even if the revocation write fails.
-- `"closed"`: reject the session open or destroy operation.
+- `"closed"`: reject the session (`session:open` fails).
+
+The fail mode only applies to reading the revocation storage. When a write
+fails, the result is the same in both modes: `session:destroy` (and
+`session:logout` of the last audience) still clears the cookies and closes the
+session, but returns `nil` and the error, as a copy of the cookie is not
+revoked.
 
 Revocation applies to `session:destroy` (and `session:logout` when it destroys
 the last audience). It does not revoke the previous session identifier on
@@ -496,8 +502,9 @@ is revoked and the key of the session it was exchanged for:
   expired on the server, the record lives as long as the old cookie could still
   be used: the remaining rolling and absolute timeouts, but at most
   `idling_timeout` (the `remember_*` timeouts for the remember cookie), plus
-  `stale_ttl`. Errors of the revocation storage follow `revocation_fail_mode`:
-  with `"open"` a save goes ahead without the record.
+  `stale_ttl`. When the record cannot be written, the save fails (in both
+  revocation fail modes), as without the record the session could be exchanged
+  again.
 
 The revocation storage then holds the keys of live sessions too (the sessions
 that a session was exchanged for). With the default `hash_storage_key = false`
@@ -1287,7 +1294,9 @@ end
 **syntax:** *ok, err = session:destroy()*
 
 Destroy the session and clear the cookies. In error case it returns `nil`
-and an error message, otherwise `true`.
+and an error message, otherwise `true`. The cookies are cleared and the session
+closed also when the session cannot be revoked (or deleted from the storage),
+and then the error is returned.
 
 ```lua
 local session, err, exists = require "resty.session".open()

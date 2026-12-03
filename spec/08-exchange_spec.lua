@@ -579,6 +579,98 @@ for _, mode in ipairs({ "storage", "cookie" }) do
 end
 
 
+describe("storage errors", function()
+  local utils = require "resty.session.utils"
+
+  -- a shm storage whose methods fail when armed
+  local function failing_store(prefix)
+    local shm = utils.load_storage("shm", { shm = storages.config("shm", prefix) })
+    local store = { failing = {} }
+    for _, method in ipairs({ "get", "set", "add", "replace", "delete" }) do
+      store[method] = function(_, name, ...)
+        local fail = store.failing[method]
+        if fail == true or fail == name then
+          return nil, "connection refused"
+        end
+        return shm[method](shm, name, ...)
+      end
+    end
+    return store
+  end
+
+  for _, fail_mode in ipairs({ "open", "closed" }) do
+    it("fail a save of a cookie session with exchange once in " .. fail_mode .. " fail mode", function()
+      local store = failing_store("claim")
+      session.init({
+        cookie_name = cookie_name,
+        exchange_once = true,
+        revocation = store,
+        revocation_fail_mode = fail_mode,
+      })
+      session.__set_ngx_var({})
+      local cookie = create_session()
+
+      local s = assert(open_session(cookie))
+      store.failing.add = true
+      local cookie2, err = save_session(s)
+      assert.is_falsy(cookie2)
+      assert.equals("unable to claim session exchange (connection refused)", err)
+    end)
+  end
+
+  it("fail a touch of a storage session with exchange once", function()
+    local store = failing_store("touch")
+    session.init({
+      cookie_name = cookie_name,
+      exchange_once = true,
+      storage = store,
+    })
+    session.__set_ngx_var({})
+    local cookie = create_session()
+
+    local s = assert(open_session(cookie))
+    store.failing.get = true
+    session.__set_ngx_header({})
+    local ok, err = s:touch()
+    assert.is_nil(ok)
+    assert.equals("unable to check session exchange (connection refused)", err)
+  end)
+
+  it("destroy clears a remember cookie that cannot be read", function()
+    local store = failing_store("remember")
+    session.init({
+      cookie_name = cookie_name,
+      remember_cookie_name = remember_cookie_name,
+      remember = true,
+      revocation = store,
+      revocation_fail_mode = "closed",
+    })
+    session.__set_ngx_var({})
+    local headers = {}
+    session.__set_ngx_header(headers)
+    local s = session.new()
+    assert(s:save())
+    local cookie = extract_cookie(headers["Set-Cookie"])
+    local remember = extract_remember_cookie(headers["Set-Cookie"])
+
+    s = assert(open_session(cookie, remember))
+    store.failing.get = remember_cookie_name
+    headers = {}
+    session.__set_ngx_header(headers)
+    local ok, err = s:destroy()
+    assert.is_nil(ok)
+    assert.equals("unable to check session revocation (connection refused)", err)
+
+    local cleared = {}
+    for _, v in ipairs(headers["Set-Cookie"]) do
+      cleared[v:match("^([^=]+)=;")] = true
+    end
+    assert.is_true(cleared[cookie_name])
+    assert.is_true(cleared[remember_cookie_name])
+  end)
+end)
+
+
 describe("exchange once with a storage without add", function()
   it("raises an error", function()
     local storage = {
