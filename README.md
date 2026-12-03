@@ -178,6 +178,7 @@ http {
     * [Using LuaRocks](#using-luarocks)
 * [Configuration](#configuration)
     * [Session Configuration](#session-configuration)
+    * [Choosing the Storage](#choosing-the-storage)
     * [Cookie Storage Configuration](#cookie-storage-configuration)
     * [Session Revocation Configuration](#session-revocation-configuration)
     * [Session Exchange Configuration](#session-exchange-configuration)
@@ -361,6 +362,47 @@ Here are the possible session configuration options:
 | `redis`                     |    `nil`     | Configuration for Redis / Redis Sentinel / Redis Cluster storages, e.g. `{ prefix = "sessions" }` (see below)                                                                                                                                                                                        |
 | `shm`                       |    `nil`     | Configuration for shared memory storage, e.g. `{ zone = "sessions" }`                                                                                                                                                                                                                                |
 | `["custom-storage"]`        |    `nil`     | custom storage (loaded with `require "custom-storage"`) configuration.                                                                                                                                                                                                                               |
+
+
+## Choosing the Storage
+
+The session data can be kept in the cookie (`storage = "cookie"`, the
+default), in the cookie with a revocation storage (`revocation`), or in a
+server-side storage (`storage`, e.g. `"redis"`):
+
+|                                         | Cookie                                  | Cookie + `revocation`                                               | Server-side storage                                                               |
+|-----------------------------------------|-----------------------------------------|---------------------------------------------------------------------|-----------------------------------------------------------------------------------|
+| **Infrastructure**                      | none                                    | a storage for small records that expire                             | a storage for all the session data                                                |
+| **I/O per request**                     | none                                    | 1 lookup on `open` (cached), and 1 per `revoke` kind                | 1 read on `open` (can be cached), and 1 per `revoke` kind, 1 write per save       |
+| **Cookie size**                         | grows with the data (split into chunks) | grows with the data (split into chunks)                             | small, whatever the data                                                          |
+| **Large data (e.g. OIDC tokens)**       | poor                                    | poor                                                                | good                                                                              |
+| **Logout ends copies of the cookie**    | no, they stay valid until they time out | yes, at once on the worker, elsewhere within `revocation_cache_ttl` | yes, at once on the worker, elsewhere within `storage_cache_ttl` (off by default) |
+| **Revocation by sid or subject**        | no                                      | yes                                                                 | yes                                                                               |
+| **`exchange_once`**                     | no                                      | yes                                                                 | yes                                                                               |
+| **Reuse detection**                     | no                                      | yes                                                                 | no: the old session is deleted after `stale_ttl`, so a reused cookie is missing   |
+| **Storage outage**                      | not affected                            | `revocation_fail_mode` decides whether the sessions are trusted     | the sessions do not open                                                          |
+| **Kept on the server**                  | nothing                                 | revocation and exchange records                                     | the encrypted session data                                                        |
+| **Records lost (e.g. evicted)**         | -                                       | a revoked cookie is valid again                                     | the session is gone (logged out)                                                  |
+| **`session.info`**                      | in the cookie, `info:save` is a `save`  | in the cookie, `info:save` is a `save`                              | in the storage, `info:save` sends no cookie                                       |
+| **Listing sessions (`store_metadata`)** | no                                      | no                                                                  | yes                                                                               |
+| **Best for**                            | small data, short timeouts              | data that fits in a cookie, when a logout has to end the session    | large data, `session.info` without new cookies, listing sessions                  |
+
+- With cookie sessions, a logout only clears the cookie of that browser, and
+  a copy of the cookie (e.g. from a log, or stolen) stays valid until its
+  idling, rolling, or absolute timeout passes. Keep the timeouts short, or use
+  a revocation storage.
+- A revocation storage must not drop records before they expire (see
+  [Running on Several Servers](#running-on-several-servers)), and
+  `revocation_fail_mode` decides whether the sessions are trusted (`"open"`)
+  or rejected (`"closed"`) when it cannot be read (see
+  [Session Revocation Configuration](#session-revocation-configuration)).
+- With server-side storage, the session is deleted on logout, so a revocation
+  storage is not used (`revocation` is ignored).
+
+See also [Session Exchange Configuration](#session-exchange-configuration),
+[Session Revocation by Sid or Subject](#session-revocation-by-sid-or-subject),
+[Reused Sessions](#reused-sessions), and
+[Session Storage Cache](#session-storage-cache).
 
 
 ## Cookie Storage Configuration
