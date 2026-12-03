@@ -3424,8 +3424,9 @@ end
 -- Touch the session.
 --
 -- Updates idling offset of the session by sending an updated session cookie.
--- It only sends the client cookie and never calls any backend session store
--- APIs. Normally the `session:refresh` is used to call this indirectly.
+-- It only sends the client cookie and does not write to the storage (with
+-- `exchange_once`, it reads the exchange record of the session from the storage
+-- first). Normally the `session:refresh` is used to call this indirectly.
 --
 -- With `exchange_once`, a session that another request has exchanged is not
 -- touched, and `true` is returned, and a session that was revoked after it was
@@ -3822,7 +3823,7 @@ end
 
 
 local session = {
-  _VERSION = "4.4.0",
+  _VERSION = "4.5.0",
   metatable = metatable,
 }
 
