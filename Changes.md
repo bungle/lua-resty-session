@@ -2,7 +2,7 @@
 
 All notable changes to `lua-resty-session` will be documented in this file.
 
-## [Unreleased]
+## [4.5.0] - 2026-12-07
 ### Added
 - feat(session): `session:set_sid` and `session:get_sid` to keep the session id of an
   identity provider (e.g. the OpenID Connect `sid` claim) for each audience
