@@ -395,12 +395,11 @@ until the cached lookup expires, but when a session that was opened with a
 cached lookup is saved, the store is checked first, so that the save cannot
 exchange a revoked session for a new one.
 
-`session:destroy` (including a last-audience `session:logout`) runs the same
-cached lookup first. A cached `true` means the identifier is already revoked
-and no store write is made, and a cached error is returned without contacting
-the store. Otherwise the identifier is written to the selected storage with a
-TTL equal to the remaining session lifetime (rolling and absolute timeouts),
-and the local cache is updated immediately. When the write fails, the failure
+`session:destroy` (including a last-audience `session:logout`) does not read
+the store before it revokes. A cached `true` means the identifier is already
+revoked and no store write is made. Otherwise the identifier is written to the
+selected storage with a TTL equal to the remaining session lifetime (rolling
+and absolute timeouts), and the local cache is updated immediately. When the write fails, the failure
 is cached for the same identifier under `revocation_error_cache_ttl`, so the
 next lookup sees it instead of the store. The revocation mark is a lightweight
 sentinel; no session payload is stored.
