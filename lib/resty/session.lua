@@ -3177,8 +3177,11 @@ end
 --
 -- The issuer that authenticated the subject of the current audience, such as
 -- the `iss` claim of OpenID Connect. Subjects and sids are unique only within
--- their issuer, so set it when the sessions can be authenticated by more than
--- one issuer.
+-- their issuer. A revocation with an `iss` (e.g. a logout token passed to
+-- @{module.revoke|session.revoke}) only matches the sessions that have the same
+-- issuer, and a revocation without one only the sessions that have none, so set
+-- it when the sessions are revoked with an `iss`, or when they can be
+-- authenticated by more than one issuer.
 --
 -- @function instance:set_issuer
 -- @tparam string|nil issuer issuer (`nil` removes it)
@@ -3486,8 +3489,9 @@ end
 -- Touch the session.
 --
 -- Updates idling offset of the session by sending an updated session cookie.
--- It only sends the client cookie and never calls any backend session store
--- APIs. Normally the `session:refresh` is used to call this indirectly.
+-- It only sends the client cookie and does not write to the storage (with
+-- `exchange_once`, it reads the exchange record of the session from the storage
+-- first). Normally the `session:refresh` is used to call this indirectly.
 --
 -- With `exchange_once`, a session that another request has exchanged is not
 -- touched, and `true` is returned, and a session that was revoked after it was
@@ -3884,7 +3888,7 @@ end
 
 
 local session = {
-  _VERSION = "4.4.0",
+  _VERSION = "4.5.0",
   metatable = metatable,
 }
 
