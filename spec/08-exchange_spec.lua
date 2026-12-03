@@ -867,6 +867,57 @@ for _, st in ipairs(storages.names) do
       assert.is_true(ok)
     end)
 
+    for _, cache_ttl in ipairs({ 0, 10 }) do
+      it("is revoked, and not revoked again, after revoke_reuse (revocation cache ttl "
+         .. cache_ttl .. ")", function()
+        init({ revoke_reuse = true, revocation_cache_ttl = cache_ttl })
+        local old, new = exchange(login(sid))
+        sleep(3)
+
+        local _, ok, err = open(old)
+        assert.is_nil(ok)
+        assert.equals("session reused", err)
+
+        -- the storages are read-only, so the writes are counted with a proxy
+        local reads, writes = 0, 0
+        local revocation = session.new().revocation
+        local proxy = setmetatable({}, {
+          __index = function(_, name)
+            local method = revocation[name]
+            if type(method) ~= "function" then
+              return method
+            end
+            return function(_, ...)
+              if name == "get" then
+                reads = reads + 1
+              else
+                writes = writes + 1
+              end
+              return method(revocation, ...)
+            end
+          end,
+        })
+
+        for _ = 1, 2 do
+          for _, cookie in ipairs({ old, new }) do
+            session.__set_ngx_var({ ["cookie_" .. cookie_name] = cookie })
+            session.__set_ngx_header({})
+            local s = session.new()
+            s.revocation = proxy
+            ok, err = s:open()
+            assert.is_nil(ok)
+            assert.equals("session revoked", err)
+            assert.is_false(s:is_reused())
+          end
+        end
+
+        assert.equals(0, writes)
+        if cache_ttl == 0 then
+          assert.equals(4, reads)
+        end
+      end)
+    end
+
     it("revoke_reuse without revoke of sid revokes only the sessions that it was exchanged for", function()
       init({ revoke_reuse = true })
       local old, new = exchange(login(sid))

@@ -3278,6 +3278,12 @@ end
 --
 -- This can be used to open a session.
 --
+-- Some of the error messages: `"missing session cookie"`, `"session revoked"`
+-- (destroyed, logged out, or revoked with @{module.revoke|session.revoke}),
+-- `"session reused"` (see @{instance:is_reused|session:is_reused} and
+-- @{instance:get_reused|session:get_reused}), and with `revocation_fail_mode`
+-- `"closed"`, `"unable to check session revocation"` followed by the error.
+--
 -- @function instance:open
 -- @treturn true|nil ok
 -- @treturn string error message

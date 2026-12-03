@@ -1249,6 +1249,22 @@ This can be used to open a session. It returns `true` when
 session was opened and validated. Otherwise, it returns `nil` and
 an error message.
 
+Some of the error messages:
+
+- `"missing session cookie"`: the request has no session cookie.
+- `"session revoked"`: the session was destroyed or logged out (cookie sessions
+  with a revocation storage), or revoked with [`session.revoke`](#sessionrevoke).
+  A server-side storage session that was destroyed is not found
+  (`"unable to load session"`).
+- `"session reused"`: an exchanged session was used again after `stale_ttl`
+  (see [Reused Sessions](#reused-sessions)). Instead of comparing the message,
+  [`session:is_reused`](#sessionis_reused) tells the same, and
+  [`session:get_reused`](#sessionget_reused) gives the identity of the reused
+  session. With `revoke_reuse`, an error while revoking the sessions it was
+  exchanged for is only logged.
+- `"unable to check session revocation"` (followed by the error): the revocation
+  storage could not be read, and `revocation_fail_mode` is `"closed"`.
+
 ```lua
 local session = require "resty.session".new()
 local ok, err = session:open()
