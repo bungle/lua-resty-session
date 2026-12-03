@@ -1048,17 +1048,15 @@ local function mark_session_revoked(self, remember, meta)
     return true
   end
 
-  local state, revocation_err = is_session_revoked(self, sid, cookie_name)
-  if revocation_err then
-    return nil, revocation_err
-  end
-
-  if state == REVOKED or state == REUSED then
-    -- already revoked
+  -- the write is skipped when the revocation cache knows that the session is
+  -- revoked, but the revocation storage is not read: writing the mark again
+  -- does no harm, and a destroy does not need to read the storage
+  local current_time = time()
+  local cached = revocation_cache_get(self, cookie_name, key)
+  if cached == true or (type(cached) == "number" and current_time >= cached) then
     return true
   end
 
-  local current_time = time()
   local ttl = get_store_ttl(self, remember, current_time, meta.creation_time, meta.rolling_offset)
   local ok, err = revocation:set(cookie_name, key, REVOCATION_MARK, ttl, current_time)
   if not ok then
@@ -1366,6 +1364,12 @@ local function derive_aes_key(ikm, sid, remember_safety)
 end
 
 
+-- How far the session is opened:
+--
+-- * `nil`: the whole session, with its data decrypted
+-- * `"meta"`: the metadata, after the session is checked against the revocation
+--   storage (or loaded from the session storage), without decrypting the data
+-- * `"header"`: only the authenticated header, without any reads
 local function open(self, remember, meta_only)
   local storage = self.storage
   local current_time = time()
@@ -1576,6 +1580,30 @@ local function open(self, remember, meta_only)
     end
   end
 
+  -- the authenticated header is enough to revoke (or delete) the session, so
+  -- a destroy does not read the revocation storage or the session storage
+  if meta_only == "header" then
+    local meta = {
+      timestamp      = current_time,
+      flags          = flags,
+      sid            = sid,
+      creation_time  = creation_time,
+      rolling_offset = rolling_offset,
+      data_size      = data_size,
+      idling_offset  = idling_offset,
+      ikm            = ikm,
+      header         = header_decoded,
+    }
+
+    if remember then
+      self.remember_meta = meta
+    else
+      self.meta = meta
+    end
+
+    return true
+  end
+
   local state, err, cached = is_session_revoked(self, sid, cookie_name)
   if err then
     return nil, err
@@ -1698,7 +1726,7 @@ local function open(self, remember, meta_only)
     }
   end
 
-  if meta_only then
+  if meta_only == "meta" then
     return true
   end
 
@@ -2516,7 +2544,7 @@ local function drop_revoked_audiences(self)
   end
 
   if not self.remember_meta then
-    open(self, true, true)
+    open(self, true, "meta")
   end
 
   local remember_meta = self.remember_meta
@@ -3327,7 +3355,7 @@ function metatable:save()
 
   if get_remember(self) then
     if not self.remember_meta then
-      open(self, true, true)
+      open(self, true, "meta")
     end
 
     local ok, err, stale = save(self, nil, true)
@@ -3538,7 +3566,7 @@ function metatable:logout()
 
   if get_remember(self) then
     if not self.remember_meta then
-      open(self, true, true)
+      open(self, true, "meta")
     end
 
     -- the remember cookie is written without the audience, but a logout does
@@ -3585,7 +3613,7 @@ function metatable:destroy()
 
   if get_remember(self) then
     if not self.remember_meta then
-      local remembered, remember_err = open(self, true, true)
+      local remembered, remember_err = open(self, true, "header")
       if not remembered then
         if not var["cookie_" .. self.remember_cookie_name] then
           if err then
