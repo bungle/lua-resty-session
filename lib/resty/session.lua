@@ -735,6 +735,40 @@ end
 
 
 ---
+-- Tells why a claim of an exchange failed.
+--
+-- The claim only tells that the record exists, so it is read: another request
+-- has exchanged the session (it is stale), or the session was revoked (destroyed
+-- or logged out) after it was opened. When the record cannot be read, the session
+-- is taken as stale. With cookie sessions, the record is also cached, so that the
+-- next requests with the same cookie see it when they open the session.
+--
+-- @treturn nil
+-- @treturn string error message
+-- @treturn true|nil `true` when the session is stale
+local function claim_failed(self, store, cookie_name, record_key)
+  local value = store:get(cookie_name, record_key, time())
+  local revoked_at = value and parse_revocation(value)
+  if revoked_at == tonumber(REVOCATION_MARK) then
+    if not self.storage then
+      cache_revoked(self, cookie_name, record_key)
+    end
+
+    return nil, "session revoked"
+  end
+
+  if revoked_at and not self.storage then
+    local cache_ttl = self.revocation_cache_ttl
+    if cache_ttl > 0 then
+      revocation_cache_set(cookie_name, record_key, revoked_at, cache_ttl)
+    end
+  end
+
+  return nil, STALE_ERROR, true
+end
+
+
+---
 -- Revokes the exchanges of the session.
 --
 -- Marks the session as revoked so that it cannot be exchanged anymore,
@@ -863,7 +897,8 @@ end
 -- Checks from the storage (and not from the cache) whether the session was exchanged
 -- (or revoked), before a touch sends the session cookie again.
 --
--- @treturn true|false|nil `true` when the session was exchanged or revoked
+-- @treturn true|false|string|nil `true` when the session was exchanged, `REVOKED`
+-- when it was revoked (destroyed or logged out), otherwise `false`
 -- @treturn string error message
 local function is_session_exchanged(self)
   local store = get_exchange_storage(self)
@@ -893,7 +928,13 @@ local function is_session_exchanged(self)
     return false
   end
 
-  return parse_revocation(value) ~= nil
+  local revoked_at = parse_revocation(value)
+  if revoked_at == tonumber(REVOCATION_MARK) then
+    -- revoked since time 1 (also the sessions after it in a revoked chain)
+    return REVOKED
+  end
+
+  return revoked_at ~= nil
 end
 
 
@@ -2134,7 +2175,7 @@ local function save(self, state, remember)
       end
 
       if not claimed then
-        return nil, STALE_ERROR, true
+        return claim_failed(self, storage, cookie_name, exchange_key)
       end
     end
 
@@ -2205,7 +2246,7 @@ local function save(self, state, remember)
         return nil, errmsg(err, "unable to claim session exchange")
 
       elseif not claimed then
-        return nil, STALE_ERROR, true
+        return claim_failed(self, revocation, cookie_name, old_key)
 
       elseif self.revocation_cache_ttl > 0 then
         revocation_cache_set(cookie_name, old_key, current_time + self.stale_ttl, self.revocation_cache_ttl)
@@ -2776,6 +2817,10 @@ function info_mt:save()
     local exchanged, err = is_session_exchanged(session)
     if err then
       return nil, errmsg(err, "unable to check session exchange")
+    end
+
+    if exchanged == REVOKED then
+      return nil, "session revoked"
     end
 
     if exchanged then
@@ -3382,6 +3427,10 @@ end
 -- It only sends the client cookie and never calls any backend session store
 -- APIs. Normally the `session:refresh` is used to call this indirectly.
 --
+-- With `exchange_once`, a session that another request has exchanged is not
+-- touched, and `true` is returned, and a session that was revoked after it was
+-- opened returns `nil, "session revoked"`.
+--
 -- @function instance:touch
 -- @treturn true|nil ok
 -- @treturn string error message
@@ -3400,11 +3449,6 @@ function metatable:touch()
     -- another request may have exchanged the session after it was opened, and
     -- touching it would send the old cookie again
     local exchanged, err = is_session_exchanged(self)
-    if exchanged then
-      self.state = STATE_STALE
-      return true
-    end
-
     if err then
       if self.storage then
         -- the errors of the session storage are errors, as on save
@@ -3417,6 +3461,14 @@ function metatable:touch()
       if not ok then
         return nil, err
       end
+
+    elseif exchanged == REVOKED then
+      -- revoked after it was opened (e.g. with a cached revocation lookup)
+      return nil, "session revoked"
+
+    elseif exchanged then
+      self.state = STATE_STALE
+      return true
     end
   end
 

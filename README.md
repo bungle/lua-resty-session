@@ -493,6 +493,9 @@ With `exchange_once = true`, a session can be exchanged only once:
   (with server-side storage it checks the storage first, as saving the info of
   the old session would keep it for its whole lifetime).
 - After `stale_ttl` the old session is rejected.
+- A session that was revoked (destroyed or logged out) by another request after
+  it was opened is not stale: `session:save`, `session:refresh`,
+  `session:touch`, and `session.info:save` return `nil, "session revoked"`.
 - `session:destroy` (and `session:logout` when it destroys the last audience)
   also revokes the sessions that the destroyed session was exchanged for, so a
   save that raced with a logout cannot keep the user logged in.
@@ -535,8 +538,9 @@ Things to be aware of:
   read during that time.
 - `session:touch` (and so `session:refresh`) checks the storage before it sends
   the session cookie again, so that it does not send the old cookie of a session
-  that another request has exchanged. This costs one storage lookup per touch,
-  and touches are limited by `touch_threshold`.
+  that another request has exchanged (or returns `"session revoked"` for a
+  session revoked elsewhere). This costs one storage lookup per touch, and
+  touches are limited by `touch_threshold`.
 - With cookie sessions, a worker may see an exchange (or a revocation) made by
   another worker or server up to `revocation_cache_ttl` seconds late. The save
   itself always checks the storage.
@@ -1293,7 +1297,9 @@ When `remember` is enabled, it will also issue a new persistent cookie and
 possibly save the data in backend store. It returns `true` when session was saved.
 Otherwise, it returns `nil` and an error message. With `exchange_once` enabled,
 the error message is `"session is stale"` when another request has already
-saved (exchanged) the session (see [session:is_stale](#sessionis_stale)).
+saved (exchanged) the session (see [session:is_stale](#sessionis_stale)), and
+`"session revoked"` when another request has destroyed (or logged out) the
+session after it was opened.
 
 ```lua
 local session = require "resty.session".new()
@@ -1314,7 +1320,9 @@ It only sends the client cookie and never calls any backend session store
 APIs. Normally the `session:refresh` is used to call this indirectly. In
 error case it returns `nil` and an error message, otherwise `true`. With
 `exchange_once` enabled, a session that another request has already saved
-(exchanged) is not touched, and `true` is returned.
+(exchanged) is not touched, and `true` is returned, and a session that was
+revoked (destroyed or logged out) after it was opened returns `nil` and
+`"session revoked"`.
 
 ```lua
 local session, err, exists = require "resty.session".open()
