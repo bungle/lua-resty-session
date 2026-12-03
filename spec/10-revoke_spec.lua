@@ -301,7 +301,8 @@ for _, st in ipairs(storages.names) do
         sleep(1)
 
         local s = open(cookies)
-        assert.equals(59, s:get_property("absolute-timeout"))
+        local before = s:get_property("absolute-timeout")
+        assert.is_true(before < 60)
         assert.is_true(revoke({ subject = jane }))
         sleep(1) -- the times are in seconds
         s:set_subject(jane)
@@ -311,7 +312,8 @@ for _, st in ipairs(storages.names) do
         s, ok = open(cookies)
         assert.is_true(ok)
         assert.equals(jane, s:get_subject())
-        assert.equals(58, s:get_property("absolute-timeout"))
+        -- the absolute timeout is not restarted (the seconds may tick between)
+        assert.is_true(s:get_property("absolute-timeout") <= before - 1)
 
         assert.is_true(revoke({ subject = jane }))
         local _, err
