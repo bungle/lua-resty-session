@@ -14,7 +14,7 @@ unit-all:
 	busted --coverage
 
 prove:
-	prove
+	TEST_NGINX_SERVROOT=$${TEST_NGINX_SERVROOT:-/tmp/servroot} prove
 
 docs:
 	ldoc .
