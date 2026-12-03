@@ -370,22 +370,22 @@ The session data can be kept in the cookie (`storage = "cookie"`, the
 default), in the cookie with a revocation storage (`revocation`), or in a
 server-side storage (`storage`, e.g. `"redis"`):
 
-|                                         | Cookie                                  | Cookie + `revocation`                                               | Server-side storage                                                               |
-|-----------------------------------------|-----------------------------------------|---------------------------------------------------------------------|-----------------------------------------------------------------------------------|
-| **Infrastructure**                      | none                                    | a storage for small records that expire                             | a storage for all the session data                                                |
-| **I/O per request**                     | none                                    | 1 lookup on `open` (cached), and 1 per `revoke` kind                | 1 read on `open` (can be cached), and 1 per `revoke` kind, 1 write per save       |
-| **Cookie size**                         | grows with the data (split into chunks) | grows with the data (split into chunks)                             | small, whatever the data                                                          |
-| **Large data (e.g. OIDC tokens)**       | poor                                    | poor                                                                | good                                                                              |
-| **Logout ends copies of the cookie**    | no, they stay valid until they time out | yes, at once on the worker, elsewhere within `revocation_cache_ttl` | yes, at once on the worker, elsewhere within `storage_cache_ttl` (off by default) |
-| **Revocation by sid or subject**        | no                                      | yes                                                                 | yes                                                                               |
-| **`exchange_once`**                     | no                                      | yes                                                                 | yes                                                                               |
-| **Reuse detection**                     | no                                      | yes                                                                 | no: the old session is deleted after `stale_ttl`, so a reused cookie is missing   |
-| **Storage outage**                      | not affected                            | `revocation_fail_mode` decides whether the sessions are trusted     | the sessions do not open                                                          |
-| **Kept on the server**                  | nothing                                 | revocation and exchange records                                     | the encrypted session data                                                        |
-| **Records lost (e.g. evicted)**         | -                                       | a revoked cookie is valid again                                     | the session is gone (logged out)                                                  |
-| **`session.info`**                      | in the cookie, `info:save` is a `save`  | in the cookie, `info:save` is a `save`                              | in the storage, `info:save` sends no cookie                                       |
-| **Listing sessions (`store_metadata`)** | no                                      | no                                                                  | yes                                                                               |
-| **Best for**                            | small data, short timeouts              | data that fits in a cookie, when a logout has to end the session    | large data, `session.info` without new cookies, listing sessions                  |
+|                                         | Cookie                                  | Cookie + `revocation`                                                                                 | Server-side storage                                                                                                |
+|-----------------------------------------|-----------------------------------------|-------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
+| **Infrastructure**                      | none                                    | a storage for small records that expire                                                               | a storage for all the session data                                                                                 |
+| **I/O per request**                     | none                                    | 1 lookup on `open` (cached), and 1 per `revoke` kind                                                  | 1 read on `open` (can be cached), and 1 per `revoke` kind, 1 write per save                                        |
+| **Cookie size**                         | grows with the data (split into chunks) | grows with the data (split into chunks)                                                               | small, whatever the data                                                                                           |
+| **Large data (e.g. OIDC tokens)**       | poor                                    | poor                                                                                                  | good                                                                                                               |
+| **Logout ends copies of the cookie**    | no, they stay valid until they time out | yes, at once on the worker, elsewhere within `revocation_cache_ttl`                                   | yes, at once on the worker, elsewhere within `storage_cache_ttl` (off by default)                                  |
+| **Revocation by sid or subject**        | no                                      | yes                                                                                                   | yes                                                                                                                |
+| **`exchange_once`**                     | no                                      | yes                                                                                                   | yes                                                                                                                |
+| **Reuse detection**                     | no                                      | yes                                                                                                   | no: the old session is deleted after `stale_ttl`, so a reused cookie is missing                                    |
+| **Storage outage**                      | not affected                            | `revocation_fail_mode` decides whether the sessions are trusted (lookups still cached are used first) | the sessions do not open, except those in the storage cache (`storage_cache_ttl`), which can be read but not saved |
+| **Kept on the server**                  | nothing                                 | revocation and exchange records                                                                       | the encrypted session data                                                                                         |
+| **Records lost (e.g. evicted)**         | -                                       | a revoked cookie is valid again                                                                       | the session is gone (logged out)                                                                                   |
+| **`session.info`**                      | in the cookie, `info:save` is a `save`  | in the cookie, `info:save` is a `save`                                                                | in the storage, `info:save` sends no cookie                                                                        |
+| **Listing sessions (`store_metadata`)** | no                                      | no                                                                                                    | yes                                                                                                                |
+| **Best for**                            | small data, short timeouts              | data that fits in a cookie, when a logout has to end the session                                      | large data, `session.info` without new cookies, listing sessions                                                   |
 
 - With cookie sessions, a logout only clears the cookie of that browser, and
   a copy of the cookie (e.g. from a log, or stolen) stays valid until its
@@ -1358,8 +1358,9 @@ end
 **syntax:** *ok, err = session:touch()*
 
 Updates idling offset of the session by sending an updated session cookie.
-It only sends the client cookie and never calls any backend session store
-APIs. Normally the `session:refresh` is used to call this indirectly. In
+It only sends the client cookie and does not write to the storage (with
+`exchange_once`, it reads the exchange record of the session from the storage
+first). Normally the `session:refresh` is used to call this indirectly. In
 error case it returns `nil` and an error message, otherwise `true`. With
 `exchange_once` enabled, a session that another request has already saved
 (exchanged) is not touched, and `true` is returned, and a session that was
