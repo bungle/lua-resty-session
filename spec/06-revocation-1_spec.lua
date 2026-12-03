@@ -682,4 +682,83 @@ describe("Revocation tests 1 session: revocation cache", function()
     assert.is_nil(ok)
     assert.equals("unable to check session revocation (revocation storage down)", err)
   end)
+
+  -- a revocation storage that counts its reads, and can be taken down
+  local function counting_revocation()
+    local store = { gets = 0, down = false }
+    store.get = function()
+      store.gets = store.gets + 1
+      if store.down then
+        return nil, "revocation storage down"
+      end
+    end
+    store.set = function()
+      return true
+    end
+    return store
+  end
+
+  it("holds revocation_cache_size lookups", function()
+    local s = load_session()
+    local store = counting_revocation()
+    s.init({
+      cookie_name = cookie_name,
+      storage = "cookie",
+      revocation = store,
+      revocation_cache_size = 2,
+    })
+
+    local cookies = { create_session(s), create_session(s), create_session(s) }
+    for _, cookie in ipairs(cookies) do
+      assert.is_true(open_session(s, cookie))
+    end
+    assert.equals(3, store.gets)
+
+    -- the last two are cached, and the first one was evicted
+    assert.is_true(open_session(s, cookies[3]))
+    assert.is_true(open_session(s, cookies[2]))
+    assert.equals(3, store.gets)
+    assert.is_true(open_session(s, cookies[1]))
+    assert.equals(4, store.gets)
+  end)
+
+  it("keeps the cached lookups when the errors of an outage fill the error cache", function()
+    local s = load_session()
+    local store = counting_revocation()
+    s.init({
+      cookie_name = cookie_name,
+      storage = "cookie",
+      revocation = store,
+      revocation_fail_mode = "closed",
+      revocation_cache_size = 2,
+    })
+
+    local cached = { create_session(s), create_session(s) }
+    for _, cookie in ipairs(cached) do
+      assert.is_true(open_session(s, cookie))
+    end
+
+    store.down = true
+    for _ = 1, 3 do
+      local ok, err = open_session(s, create_session(s))
+      assert.is_nil(ok)
+      assert.equals("unable to check session revocation (revocation storage down)", err)
+    end
+
+    -- still opened from the cache while the storage is down
+    local gets = store.gets
+    for _, cookie in ipairs(cached) do
+      assert.is_true(open_session(s, cookie))
+    end
+    assert.equals(gets, store.gets)
+  end)
+
+  it("validates revocation_cache_size", function()
+    local s = load_session()
+    for _, size in ipairs({ 0, 1.5, "1024" }) do
+      assert.error_matches(function()
+        s.init({ revocation_cache_size = size })
+      end, "invalid revocation cache size", 1, true)
+    end
+  end)
 end)

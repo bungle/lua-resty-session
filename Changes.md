@@ -18,6 +18,8 @@ All notable changes to `lua-resty-session` will be documented in this file.
   `session:get_reused` gives its identity, so that the application can react to it
 - feat(session): `revoke_reuse` option to revoke the sessions that a reused session was
   exchanged for, and its sids
+- feat(session): `revocation_cache_size` option for the size of the worker-local revocation
+  cache (it was fixed to 1024 entries)
 
 ### Changed
 - feat(session): `session:open` of a reused session returns `"session reused"` instead of
@@ -36,6 +38,9 @@ All notable changes to `lua-resty-session` will be documented in this file.
   that was already revoked no longer returns `"session revoked"`
 
 ### Fixed
+- fix(session): the revocation storage errors were cached in the same worker-local cache as the
+  revocation lookups, so during an outage the errors evicted the lookups that were still cached;
+  now the errors have a cache of their own (thanks to @Hockenba)
 - fix(session): `session:destroy` with `revocation_fail_mode = "closed"` did not clear the
   cookies when the session could not be revoked, so the user stayed logged in; now the
   cookies are cleared and the session closed, and the error is returned (also with `"open"`).
