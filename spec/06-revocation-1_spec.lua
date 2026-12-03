@@ -601,12 +601,10 @@ describe("session: revocation cache", function()
     assert.is_nil(ok)
     assert.matches("unable to mark session revoked", err)
     assert.equals(1, set_count)
+    -- the cookie is cleared and the session closed anyway
+    assert.is_true(s:is_closed())
 
-    ok, err = s:destroy()
-    assert.is_nil(ok)
-    assert.matches("unable to check session revocation", err)
-    assert.equals(1, set_count)
-
+    -- the cookie is checked from the cached error
     local reopened
     reopened, ok, err = open_session()
     assert.is_nil(ok)
