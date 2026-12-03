@@ -352,6 +352,7 @@ Here are the possible session configuration options:
 | `revocation_fail_mode`          |   `"open"`   | Whether a session is trusted when the revocation store cannot be read, use `"open"` (treat as not revoked) or `"closed"` (reject the session). Writes return their errors in both modes.                                                                                                             |
 | `revocation_cache_ttl`          |     `5`      | Worker-local cache TTL for successful revocation lookups (`true`/`false`) (in seconds). Set to `0` to disable. This is the maximum stale window before a worker observes a revocation written elsewhere.                                                                                             |
 | `revocation_error_cache_ttl`    |     `5`      | Worker-local cache TTL for revocation store errors (in seconds). Set to `0` to disable. `"open"` caches not-revoked; `"closed"` caches the error.                                                                                                                                                  |
+| `revocation_cache_size`         |    `1024`    | Worker-local cache size for the revocation lookups, and for the revocation store errors (a cache of its own) (set by the first configuration that enables each cache).                                                                                                                             
 | `dshm`                      |    `nil`     | Configuration for dshm storage, e.g. `{ prefix = "sessions" }` (see below)                                                                                                                                                                                                                           |
 | `file`                      |    `nil`     | Configuration for file storage, e.g. `{ path = "/tmp", suffix = "session" }` (see below)                                                                                                                                                                                                             |
 | `memcached`                 |    `nil`     | Configuration for memcached storage, e.g. `{ prefix = "sessions" }` (see below)                                                                                                                                                                                                                      |
@@ -388,7 +389,14 @@ the hashed session identifier. On a cache miss, it checks the configured store.
 A successful lookup (`true`/`false`) is cached for `revocation_cache_ttl`
 seconds. Store unavailability is cached for `revocation_error_cache_ttl`
 seconds: `"open"` caches not-revoked, and `"closed"` caches the error, so a
-burst of requests does not retry the store on every lookup.
+burst of requests does not retry the store on every lookup. The errors are
+cached apart from the lookups, so that the errors of an outage do not evict the
+lookups that are still cached. Each cache holds `revocation_cache_size` entries.
+
+The caches are shared by the configurations of a worker, and their entries are
+keyed by the cookie name and the session identifier. Configurations that use
+different revocation storages should use different cookie names, so that the
+state of a session cached from one storage is not used with the other.
 
 A session revoked on another worker or server can still be read and touched
 until the cached lookup expires, but when a session that was opened with a

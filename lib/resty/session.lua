@@ -355,7 +355,11 @@ end
 -- revoked now with "1" (revoked since the start of time), which is also the mark
 -- that earlier versions write and read.
 local REVOCATION_MARK = "1"
+
+-- Worker-local caches of the revocation lookups, and of the revocation storage
+-- errors apart, so that the errors of an outage do not evict the lookups
 local REVOCATION_CACHE
+local REVOCATION_ERROR_CACHE
 
 
 -- Worker-local cache of the session data read from (or written to) the storage
@@ -421,22 +425,22 @@ end
 
 
 local function revocation_cache_get(self, cookie_name, key)
-  if not REVOCATION_CACHE then
-    return
+  if REVOCATION_CACHE then
+    local value = REVOCATION_CACHE:get(get_revocation_cache_key(cookie_name, key))
+    if value ~= nil then
+      return value
+    end
   end
 
-  local value = REVOCATION_CACHE:get(get_revocation_cache_key(cookie_name, key))
-  if value ~= nil then
-    return value
-  end
+  if REVOCATION_ERROR_CACHE then
+    local value = REVOCATION_ERROR_CACHE:get(get_revocation_error_cache_key(self, cookie_name, key))
+    if value == false then
+      return false
+    end
 
-  value = REVOCATION_CACHE:get(get_revocation_error_cache_key(self, cookie_name, key))
-  if value == false then
-    return false
-  end
-
-  if value then
-    return nil, value
+    if value then
+      return nil, value
+    end
   end
 end
 
@@ -452,7 +456,10 @@ local function revocation_error_cache_set(self, cookie_name, key, value, ttl)
   if REVOCATION_CACHE then
     -- the state in the revocation storage is not known after an error
     REVOCATION_CACHE:delete(get_revocation_cache_key(cookie_name, key))
-    REVOCATION_CACHE:set(get_revocation_error_cache_key(self, cookie_name, key), value, ttl)
+  end
+
+  if REVOCATION_ERROR_CACHE then
+    REVOCATION_ERROR_CACHE:set(get_revocation_error_cache_key(self, cookie_name, key), value, ttl)
   end
 end
 
@@ -3819,6 +3826,7 @@ local session = {
 -- @field revocation_fail_mode Whether a session is trusted when the revocation store cannot be read, use `"open"` (treat as not revoked) or `"closed"` (reject the session). The writes return their errors in both modes (defaults to `"open"`)
 -- @field revocation_cache_ttl Worker-local TTL for successful revocation lookups (`true`/`false`); `0` disables (defaults to `5`) (in seconds)
 -- @field revocation_error_cache_ttl Worker-local TTL for revocation store errors; `0` disables (defaults to `5`) (in seconds)
+-- @field revocation_cache_size Worker-local cache size for the revocation lookups, and for the revocation store errors (a cache of its own), set by the first configuration that enables each cache (defaults to `1024`)
 -- @field dshm Configuration for dshm storage, e.g. `{ prefix = "sessions" }`
 -- @field file Configuration for file storage, e.g. `{ path = "/tmp", suffix = "session" }`
 -- @field memcached Configuration for memcached storage, e.g. `{ prefix = "sessions" }`
@@ -3959,6 +3967,9 @@ local function opt(configuration, name, default)
     elseif name == "revocation_error_cache_ttl" then
       assert(type(value) == "number" and value >= 0, "invalid revocation error cache ttl")
 
+    elseif name == "revocation_cache_size" then
+      assert(type(value) == "number" and value >= 1 and value % 1 == 0, "invalid revocation cache size")
+
     elseif name == "exchange_once" then
       assert(type(value) == "boolean", "invalid exchange once")
 
@@ -4034,6 +4045,7 @@ function session.init(configuration)
   DEFAULTS.revocation_fail_mode       = opt(configuration, "revocation_fail_mode", "open")
   DEFAULTS.revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl", 5)
   DEFAULTS.revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", 5)
+  DEFAULTS.revocation_cache_size      = opt(configuration, "revocation_cache_size", 1024)
   DEFAULTS.exchange_once              = opt(configuration, "exchange_once", false)
   DEFAULTS.revoke                     = opt(configuration, "revoke", false)
   DEFAULTS.revoke_reuse               = opt(configuration, "revoke_reuse", false)
@@ -4100,6 +4112,7 @@ function session.new(configuration)
   local revocation_fail_mode       = opt(configuration, "revocation_fail_mode",       DEFAULTS.revocation_fail_mode)
   local revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl",       DEFAULTS.revocation_cache_ttl)
   local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULTS.revocation_error_cache_ttl)
+  local revocation_cache_size      = opt(configuration, "revocation_cache_size",      DEFAULTS.revocation_cache_size)
   local exchange_once              = opt(configuration, "exchange_once",              DEFAULTS.exchange_once)
   local revoke_kinds               = opt(configuration, "revoke",                     DEFAULTS.revoke)
   local revoke_reuse               = opt(configuration, "revoke_reuse",               DEFAULTS.revoke_reuse)
@@ -4189,8 +4202,14 @@ function session.new(configuration)
 
   local cookie_flags = FLAGS_BUFFER:get()
 
-  if REVOCATION_CACHE == nil and revocation and (revocation_cache_ttl > 0 or revocation_error_cache_ttl > 0) then
-    REVOCATION_CACHE = assert(require("resty.lrucache").new(1024))
+  if revocation then
+    if revocation_cache_ttl > 0 and REVOCATION_CACHE == nil then
+      REVOCATION_CACHE = assert(require("resty.lrucache").new(revocation_cache_size))
+    end
+
+    if revocation_error_cache_ttl > 0 and REVOCATION_ERROR_CACHE == nil then
+      REVOCATION_ERROR_CACHE = assert(require("resty.lrucache").new(revocation_cache_size))
+    end
   end
 
   local self = setmetatable({
