@@ -45,6 +45,10 @@ All notable changes to `lua-resty-session` will be documented in this file.
   cookies when the session could not be revoked, so the user stayed logged in; now the
   cookies are cleared and the session closed, and the error is returned (also with `"open"`).
   The remember cookie is cleared also when it cannot be read
+- fix(session): with `exchange_once`, `session:save`, `session:refresh`, `session:touch`, and
+  `session.info:save` took a session that was revoked (destroyed or logged out) after it was
+  opened for one that another request had exchanged: they returned `"session is stale"` (or
+  `true`) and marked the session stale; now they return `"session revoked"`
 - fix(session): `session:touch` of a storage session with `exchange_once` sent the cookie when
   the exchange could not be checked; now it returns the error
 - fix(session): a session whose data could not be decrypted (or decoded) kept the metadata

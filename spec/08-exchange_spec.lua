@@ -286,7 +286,40 @@ for _, case in ipairs(cases) do
       assert.is_string(extract_cookie(headers["Set-Cookie"]))
     end)
 
+    it("touch of a session that another request revoked is an error", function()
+      local cookie = create_session()
+
+      -- opened before the other request destroys it
+      local s1 = assert(open_session(cookie))
+      local s2 = assert(open_session(cookie))
+      session.__set_ngx_header({})
+      assert.is_true(s1:destroy())
+
+      local headers = {}
+      session.__set_ngx_header(headers)
+      local ok, err = s2:touch()
+      assert.is_nil(ok)
+      assert.equals("session revoked", err)
+      assert.is_nil(headers["Set-Cookie"])
+      assert.is_false(s2:is_stale())
+    end)
+
     if mode == "storage" then
+      it("info save of a session that another request revoked is an error", function()
+        local cookie = create_session()
+
+        local s1 = assert(open_session(cookie))
+        local s2 = assert(open_session(cookie))
+        session.__set_ngx_header({})
+        assert.is_true(s1:destroy())
+
+        s2.info:set("info_key", "info_value")
+        local ok, err = s2.info:save()
+        assert.is_nil(ok)
+        assert.equals("session revoked", err)
+        assert.is_false(s2:is_stale())
+      end)
+
       it("info save of a session that another request exchanged is stale", function()
         local cookie = create_session()
 
@@ -319,9 +352,12 @@ for _, case in ipairs(cases) do
       session.__set_ngx_header({})
       assert.is_true(s1:destroy())
 
-      local cookie2, err = save_session(s2)
+      -- revoked, not stale
+      local cookie2, err, headers = save_session(s2)
       assert.is_falsy(cookie2)
-      assert.equals("session is stale", err)
+      assert.equals("session revoked", err)
+      assert.is_nil(headers["Set-Cookie"])
+      assert.is_false(s2:is_stale())
     end)
 
     it("destroy after save destroys the session it was exchanged for", function()
