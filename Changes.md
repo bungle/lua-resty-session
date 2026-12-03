@@ -29,6 +29,11 @@ All notable changes to `lua-resty-session` will be documented in this file.
   `session:destroy` (and `session:logout` of the last audience) is now returned as an error,
   and with `exchange_once` a save fails when the exchange record cannot be written (it was
   saved without the record)
+- perf(session): `session:destroy` authenticates the remember cookie from its header, and no
+  longer reads the revocation storage or the session storage before revoking (or deleting)
+  it, and a revocation mark is written without reading the revocation storage first (unless
+  the revocation cache knows that the session is revoked). A destroy with a remember cookie
+  that was already revoked no longer returns `"session revoked"`
 
 ### Fixed
 - fix(session): `session:destroy` with `revocation_fail_mode = "closed"` did not clear the

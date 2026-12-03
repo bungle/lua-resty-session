@@ -667,14 +667,59 @@ describe("storage errors", function()
     assert.equals("missing session audience", err)
   end)
 
-  it("destroy clears a remember cookie that cannot be read", function()
-    local store = failing_store("remember")
+  local function cleared_cookies(headers)
+    local cleared = {}
+    for _, v in ipairs(headers["Set-Cookie"]) do
+      local name = v:match("^([^=]+)=;")
+      if name then
+        cleared[name] = true
+      end
+    end
+    return cleared
+  end
+
+  for _, kind in ipairs({ "revocation", "storage" }) do
+    it("destroy revokes a remember cookie without reading the " .. kind, function()
+      local store = failing_store("remember-" .. kind)
+      session.init({
+        cookie_name = cookie_name,
+        remember_cookie_name = remember_cookie_name,
+        remember = true,
+        [kind] = store,
+        revocation_fail_mode = "closed",
+      })
+      session.__set_ngx_var({})
+      local headers = {}
+      session.__set_ngx_header(headers)
+      local s = session.new()
+      assert(s:save())
+      local cookie = extract_cookie(headers["Set-Cookie"])
+      local remember = extract_remember_cookie(headers["Set-Cookie"])
+
+      s = assert(open_session(cookie, remember))
+      store.failing.get = remember_cookie_name
+      headers = {}
+      session.__set_ngx_header(headers)
+      assert.is_true(s:destroy())
+
+      local cleared = cleared_cookies(headers)
+      assert.is_true(cleared[cookie_name])
+      assert.is_true(cleared[remember_cookie_name])
+
+      -- the remember cookie was revoked (or deleted)
+      store.failing.get = nil
+      session.__set_ngx_header({})
+      assert.is_nil(open_session(nil, remember))
+    end)
+  end
+
+  it("destroy clears a remember cookie that cannot be authenticated", function()
+    local store = failing_store("remember-tampered")
     session.init({
       cookie_name = cookie_name,
       remember_cookie_name = remember_cookie_name,
       remember = true,
       revocation = store,
-      revocation_fail_mode = "closed",
     })
     session.__set_ngx_var({})
     local headers = {}
@@ -684,20 +729,24 @@ describe("storage errors", function()
     local cookie = extract_cookie(headers["Set-Cookie"])
     local remember = extract_remember_cookie(headers["Set-Cookie"])
 
-    s = assert(open_session(cookie, remember))
-    store.failing.get = remember_cookie_name
+    -- flip a character of the session id in the header
+    local i = 10
+    local c = remember:sub(i, i) == "A" and "B" or "A"
+    local tampered = remember:sub(1, i - 1) .. c .. remember:sub(i + 1)
+
+    s = assert(open_session(cookie, tampered))
     headers = {}
     session.__set_ngx_header(headers)
     local ok, err = s:destroy()
     assert.is_nil(ok)
-    assert.equals("unable to check session revocation (connection refused)", err)
+    assert.matches("invalid session message authentication code", err, 1, true)
 
-    local cleared = {}
-    for _, v in ipairs(headers["Set-Cookie"]) do
-      cleared[v:match("^([^=]+)=;")] = true
-    end
+    local cleared = cleared_cookies(headers)
     assert.is_true(cleared[cookie_name])
     assert.is_true(cleared[remember_cookie_name])
+
+    -- the tampered cookie revoked nothing, so the original still opens
+    assert(open_session(nil, remember))
   end)
 end)
 
