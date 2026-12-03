@@ -704,9 +704,10 @@ describe("Session", function()
       local cookie = extract_cookie(cookie_name, headers["Set-Cookie"])
 
       -- the payload is not covered by the message authentication code of the
-      -- header, so the session fails when it is decrypted
-      local payload_char = cookie:sub(-1)
-      cookie = cookie:sub(1, -2) .. (payload_char == "A" and "B" or "A")
+      -- header, so the session fails when it is decrypted (the last character
+      -- may carry only padding bits, so the one before it is changed)
+      local payload_char = cookie:sub(-2, -2)
+      cookie = cookie:sub(1, -3) .. (payload_char == "A" and "B" or "A") .. cookie:sub(-1)
 
       ngx.sleep(1)
       session.__set_ngx_var({ ["cookie_" .. cookie_name] = cookie })
