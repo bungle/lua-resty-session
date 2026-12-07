@@ -11,11 +11,15 @@ All notable changes to `lua-resty-session` will be documented in this file.
 - feat(session): `revoke` option and `session.revoke` to revoke sessions by sid or by
   subject (of an issuer) without the session cookie, e.g. on an OpenID Connect back-channel
   logout, for server-side storage sessions and for cookie sessions with a revocation storage.
+  `session.revoke` takes the claims of a logout token (`iss`, `sub`, and `sid`), so a validated
+  logout token can be passed as it is (with both `sid` and `sub`, the sid is revoked, and the
+  other claims, e.g. `aud`, are ignored).
   Each enabled kind costs one storage lookup when a session that has that value is opened.
   Servers that are not upgraded yet do not check the revocations.
 - feat(session): `session:is_reused` tells that `session:open` rejected an exchanged cookie
   session (with `exchange_once`) that was used again after `stale_ttl`, and
-  `session:get_reused` gives its identity, so that the application can react to it
+  `session:get_reused` gives its identity (`aud`, `sub`, `sid`, and `iss`, so that it can be
+  passed to `session.revoke`), so that the application can react to it
 - feat(session): `revoke_reuse` option to revoke the sessions that a reused session was
   exchanged for, and its sids
 - feat(session): `revocation_cache_size` option for the size of the worker-local revocation
@@ -70,6 +74,9 @@ All notable changes to `lua-resty-session` will be documented in this file.
   was read back from the exchange record and used as a storage key without validation, so a
   tampered record could inject into the SQL queries of the MySQL and Postgres storages, or into
   the paths of the file storage; now a record whose successor is not a storage key is invalid
+- fix(session): `store_metadata` raised an error on save when the subject was a number (e.g. a
+  numeric user id set with `session:set_subject`); now it is stored in its string form (as are
+  the revocations by subject), and an empty subject is not stored
 
 ## [4.4.0] - 2026-12-01
 ### Added

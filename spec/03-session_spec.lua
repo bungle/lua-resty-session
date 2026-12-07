@@ -558,6 +558,25 @@ describe("Session", function()
           assert.is_not_nil(next(sessions or {}))
         end
       end)
+
+      it("is stored with a numeric subject as a string", function()
+        session.init({
+          cookie_name = cookie_name,
+          storage = st,
+          [st] = storages.config(st, "meta"),
+          store_metadata = true,
+        })
+
+        session.__set_ngx_header({})
+        local s = session.new({ audience = "a3" })
+        s:set_subject(12345)
+        assert(s:save())
+
+        local encode_base64url = require("resty.session.utils").encode_base64url
+        local sessions = s.storage:read_metadata(cookie_name, encode_base64url("a3"),
+                                                 encode_base64url("12345"), ngx.time())
+        assert.is_not_nil(next(sessions or {}))
+      end)
     end)
   end
 

@@ -852,10 +852,10 @@ for _, st in ipairs(storages.names) do
 
       -- the identity of the reused session
       assert.same({
-        audience = "default",
-        subject = "john",
+        aud = "default",
+        sub = "john",
         sid = sid,
-        issuer = "https://op.example",
+        iss = "https://op.example",
       }, s:get_reused())
 
       -- and this is a new session, with nothing from the reused one
@@ -927,6 +927,24 @@ for _, st in ipairs(storages.names) do
       local _, ok = open(old)
       assert.is_nil(ok)
       _, ok = open(new)
+      assert.is_true(ok)
+    end)
+
+    it("can be revoked by passing its identity to session.revoke", function()
+      init({ revoke = { "sid" } })
+      local old, new = exchange(login(sid))
+      local other = login(other_sid)
+      sleep(3)
+
+      local s, ok = open(old)
+      assert.is_nil(ok)
+      assert.is_true(session.revoke(s:get_reused()))
+
+      local _, err
+      _, ok, err = open(new)
+      assert.is_nil(ok)
+      assert.equals("session revoked", err)
+      _, ok = open(other)
       assert.is_true(ok)
     end)
 
@@ -1036,7 +1054,7 @@ for _, st in ipairs(storages.names) do
       assert.is_nil(ok)
       assert.equals("session reused", err)
       assert.is_true(s:is_reused())
-      assert.equals("john", s:get_reused().subject)
+      assert.equals("john", s:get_reused().sub)
     end)
   end)
 end

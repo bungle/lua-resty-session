@@ -24,11 +24,16 @@ location = /me {
 
 location = /backchannel-logout {
   content_by_lua_block {
-    -- the logout token would be validated here
-    local ok, err = require "resty.session".revoke({
-      issuer = "https://op.example",
+    -- the claims of the logout token (it would be validated here)
+    local logout_token = {
+      iss = "https://op.example",
+      aud = "client",
+      iat = ngx.time(),
+      jti = "logout",
       sid = "op-session",
-    })
+      events = { ["http://schemas.openid.net/event/backchannel-logout"] = {} },
+    }
+    local ok, err = require "resty.session".revoke(logout_token)
     ngx.say(ok and "revoked" or err)
   }
 }
