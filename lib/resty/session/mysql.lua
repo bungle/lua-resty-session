@@ -1,6 +1,10 @@
 ---
 -- MySQL / MariaDB backend for session library
 --
+-- The values are quoted with `ngx.quote_sql_str`, which escapes with
+-- backslashes, so the server must not run with the `NO_BACKSLASH_ESCAPES` SQL
+-- mode.
+--
 -- @module resty.session.mysql
 
 
@@ -50,6 +54,7 @@ local random = math.random
 local ipairs = ipairs
 local error = error
 local fmt = string.format
+local quote = ngx.quote_sql_str
 
 
 local DEFAULT_HOST = "127.0.0.1"
@@ -58,17 +63,17 @@ local DEFAULT_TABLE = "sessions"
 local DEFAULT_CHARSET = "ascii"
 
 
-local SET = "INSERT INTO %s (sid, name, data, exp) VALUES ('%s', '%s', '%s', FROM_UNIXTIME(%d)) AS new ON DUPLICATE KEY UPDATE data = new.data, exp = new.exp"
-local ADD_CLEANUP = "DELETE FROM %s WHERE sid = '%s' AND exp < FROM_UNIXTIME(%d)"
-local ADD = "INSERT IGNORE INTO %s (sid, name, data, exp) VALUES ('%s', '%s', '%s', FROM_UNIXTIME(%d))"
-local REPLACE = "UPDATE %s SET data = '%s', exp = FROM_UNIXTIME(%d) WHERE sid = '%s' AND exp >= FROM_UNIXTIME(%d)"
+local SET = "INSERT INTO %s (sid, name, data, exp) VALUES (%s, %s, %s, FROM_UNIXTIME(%d)) AS new ON DUPLICATE KEY UPDATE data = new.data, exp = new.exp"
+local ADD_CLEANUP = "DELETE FROM %s WHERE sid = %s AND exp < FROM_UNIXTIME(%d)"
+local ADD = "INSERT IGNORE INTO %s (sid, name, data, exp) VALUES (%s, %s, %s, FROM_UNIXTIME(%d))"
+local REPLACE = "UPDATE %s SET data = %s, exp = FROM_UNIXTIME(%d) WHERE sid = %s AND exp >= FROM_UNIXTIME(%d)"
 local SET_META_PREFIX = "INSERT INTO %s (aud, sub, sid) VALUES "
-local SET_META_VALUES = "('%s', '%s', '%s')"
+local SET_META_VALUES = "(%s, %s, %s)"
 local SET_META_SUFFIX = " ON DUPLICATE KEY UPDATE sid = sid"
-local GET_META = "SELECT sid, exp FROM %s JOIN %s USING (sid) WHERE aud = '%s' AND sub = '%s' AND exp >= FROM_UNIXTIME(%d)"
-local GET = "SELECT data FROM %s WHERE sid = '%s' AND exp >= FROM_UNIXTIME(%d)"
-local EXPIRE = "UPDATE %s SET exp = FROM_UNIXTIME(%d) WHERE sid = '%s' AND exp > FROM_UNIXTIME(%d)"
-local DELETE = "DELETE FROM %s WHERE sid = '%s'"
+local GET_META = "SELECT sid, exp FROM %s JOIN %s USING (sid) WHERE aud = %s AND sub = %s AND exp >= FROM_UNIXTIME(%d)"
+local GET = "SELECT data FROM %s WHERE sid = %s AND exp >= FROM_UNIXTIME(%d)"
+local EXPIRE = "UPDATE %s SET exp = FROM_UNIXTIME(%d) WHERE sid = %s AND exp > FROM_UNIXTIME(%d)"
+local DELETE = "DELETE FROM %s WHERE sid = %s"
 local CLEANUP = "DELETE FROM %s WHERE exp < FROM_UNIXTIME(%d)"
 
 
@@ -150,14 +155,14 @@ function metatable:set(name, key, value, ttl, current_time, old_key, stale_ttl, 
   local exp = ttl + current_time
 
   if not metadata and not old_key then
-    return exec(self, fmt(SET, table, key, name, value, exp))
+    return exec(self, fmt(SET, table, quote(key), quote(name), quote(value), exp))
   end
 
-  SQL:reset():putf(SET, table, key, name, value, exp)
+  SQL:reset():putf(SET, table, quote(key), quote(name), quote(value), exp)
 
   if old_key then
     local stale_exp = stale_ttl + current_time
-    SQL:put(STM_DELIM):putf(EXPIRE, table, stale_exp, old_key, stale_exp)
+    SQL:put(STM_DELIM):putf(EXPIRE, table, stale_exp, quote(old_key), stale_exp)
   end
 
   local table_meta = self.table_meta
@@ -172,7 +177,7 @@ function metatable:set(name, key, value, ttl, current_time, old_key, stale_ttl, 
       if i > 1 then
         SQL:put(VAL_DELIM)
       end
-      SQL:putf(SET_META_VALUES, audiences[i], subjects[i], key)
+      SQL:putf(SET_META_VALUES, quote(audiences[i]), quote(subjects[i]), quote(key))
     end
 
     SQL:putf(SET_META_SUFFIX)
@@ -201,8 +206,8 @@ function metatable:add(name, key, value, ttl, current_time)
   -- an expired row may not be cleaned up yet, so delete it first and let
   -- the primary key decide who adds the row (INSERT IGNORE reports 0
   -- affected rows when the row exists, also with CLIENT_FOUND_ROWS)
-  SQL:reset():putf(ADD_CLEANUP, self.table, key, current_time)
-         :put(STM_DELIM):putf(ADD, self.table, key, name, value, ttl + current_time)
+  SQL:reset():putf(ADD_CLEANUP, self.table, quote(key), current_time)
+         :put(STM_DELIM):putf(ADD, self.table, quote(key), quote(name), quote(value), ttl + current_time)
 
   local res, err = exec(self, SQL:get())
   if not res then
@@ -227,7 +232,7 @@ end
 function metatable:replace(name, key, value, ttl, current_time) -- luacheck: ignore
   -- lua-resty-mysql connects with CLIENT_FOUND_ROWS, so the affected rows of
   -- an update are the rows that matched, also when the data did not change
-  local res, err = exec(self, fmt(REPLACE, self.table, value, ttl + current_time, key, current_time))
+  local res, err = exec(self, fmt(REPLACE, self.table, quote(value), ttl + current_time, quote(key), current_time))
   if not res then
     return nil, err
   end
@@ -245,7 +250,7 @@ end
 -- @treturn string|nil session data
 -- @treturn string error message
 function metatable:get(name, key, current_time) -- luacheck: ignore
-  local res, err = exec(self, fmt(GET, self.table, key, current_time))
+  local res, err = exec(self, fmt(GET, self.table, quote(key), current_time))
   if not res then
     return nil, err
   end
@@ -274,7 +279,7 @@ end
 -- @treturn boolean|nil session data
 -- @treturn string error message
 function metatable:delete(name, key, current_time, metadata) -- luacheck: ignore
-  SQL:reset():putf(DELETE, self.table, key)
+  SQL:reset():putf(DELETE, self.table, quote(key))
 
   if random() < CLEANUP_PROBABILITY then
     SQL:put(STM_DELIM):putf(CLEANUP, self.table, current_time)
@@ -296,7 +301,7 @@ end
 -- @treturn string error message
 function metatable:read_metadata(name, audience, subject, current_time) -- luacheck: ignore
   local res = {}
-  local t = exec(self, fmt(GET_META, self.table_meta, self.table, audience, subject, current_time))
+  local t = exec(self, fmt(GET_META, self.table_meta, self.table, quote(audience), quote(subject), current_time))
   if not t then
     return nil, "not found"
   end
