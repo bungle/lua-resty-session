@@ -74,6 +74,10 @@ All notable changes to `lua-resty-session` will be documented in this file.
   was read back from the exchange record and used as a storage key without validation, so a
   tampered record could inject into the SQL queries of the MySQL and Postgres storages, or into
   the paths of the file storage; now a record whose successor is not a storage key is invalid
+- fix(session): a session cookie that was changed in one character could still open as the same
+  session: the unused bits of the last character of the header (and of the data) were not
+  checked, the cookie of a storage session could have anything after the header, and a cookie
+  session anything between the header and the data; now any change of a cookie rejects it
 - fix(session): `store_metadata` raised an error on save when the subject was a number (e.g. a
   numeric user id set with `session:set_subject`); now it is stored in its string form (as are
   the revocations by subject), and an empty subject is not stored
