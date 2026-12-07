@@ -1130,6 +1130,38 @@ describe("exchange once with cookie sessions", function()
     assert.equals("session revoked", err)
   end)
 
+  for _, successor in ipairs({
+    "x'; DELETE FROM sessions; --",
+    "../../../../../../../../../../../../../../tmp",
+    string.rep("A", 42) .. "'",
+    string.rep("A", 44),
+    string.rep("A", 43) .. "=",
+    string.rep("A", 41) .. "==",
+  }) do
+    it("a revocation record whose successor is not a storage key is invalid: " .. successor, function()
+      configure_cookie("closed")
+      local cookie = create_session()
+      set_revocation_record(cookie, ngx.time() + 60 .. ":" .. successor)
+
+      local s, err = open_session(cookie)
+      assert.is_nil(s)
+      assert.equals("unable to check session revocation (invalid revocation record)", err)
+
+      configure_cookie("open")
+      s = assert(open_session(cookie))
+      session.__set_ngx_header({})
+      assert.is_true(s:destroy())
+
+      -- the successor is not used as a key, and the record is replaced
+      local store = utils.load_storage("shm", { shm = storages.config("shm", "sessions") })
+      assert.is_nil(store:get(cookie_name, successor, ngx.time()))
+
+      local s2, err2 = open_session(cookie)
+      assert.is_nil(s2)
+      assert.equals("session revoked", err2)
+    end)
+  end
+
   it("requires a revocation storage", function()
     session.init({
       cookie_name = cookie_name,
