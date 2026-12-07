@@ -88,6 +88,7 @@ local HEADER_TOUCH_SIZE = HEADER_TAG_SIZE + TAG_SIZE
 local HEADER_MAC_SIZE = HEADER_TOUCH_SIZE + IDLING_OFFSET_SIZE
 local HEADER_SIZE = HEADER_MAC_SIZE + MAC_SIZE
 local HEADER_ENCODED_SIZE = base64_size(HEADER_SIZE)
+local STORAGE_KEY_SIZE = base64_size(SID_SIZE) -- hashed or not
 
 
 local COOKIE_TYPE = bpack(COOKIE_TYPE_SIZE, 1)
@@ -709,7 +710,20 @@ local function parse_revocation(value)
     return tonumber(value)
   end
 
-  return tonumber(sub(value, 1, pos - 1)), sub(value, pos + 1)
+  -- the successor is used as a storage key (in sql queries, file paths, etc.),
+  -- so a record whose successor is not a storage key is invalid (the length
+  -- is checked too, as the decoding also accepts padding)
+  local successor = sub(value, pos + 1)
+  if #successor ~= STORAGE_KEY_SIZE then
+    return nil
+  end
+
+  local decoded = decode_base64url(successor)
+  if not decoded or #decoded ~= SID_SIZE then
+    return nil
+  end
+
+  return tonumber(sub(value, 1, pos - 1)), successor
 end
 
 

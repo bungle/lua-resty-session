@@ -66,6 +66,10 @@ All notable changes to `lua-resty-session` will be documented in this file.
   the sessions it was exchanged for, so when a write failed part of the way, a retry with the
   same cookie did not reach the rest of the chain, which stayed valid; now the session is
   revoked last (thanks to @Hockenba)
+- fix(session): with `exchange_once`, the key of the session that a session was exchanged for
+  was read back from the exchange record and used as a storage key without validation, so a
+  tampered record could inject into the SQL queries of the MySQL and Postgres storages, or into
+  the paths of the file storage; now a record whose successor is not a storage key is invalid
 
 ## [4.4.0] - 2026-12-01
 ### Added
