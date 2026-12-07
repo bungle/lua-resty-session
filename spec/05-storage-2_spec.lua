@@ -115,6 +115,23 @@ for _, st in ipairs({
         storage:delete(name, key2, current_time, metadata)
       end)
 
+      if st == "mysql" or st == "postgres" then
+        it("quotes the values, e.g. a name, a value, an audience, and a subject with quotes", function()
+          local quoted = "o'brien\"; DELETE FROM sessions; -- \\"
+          local quoted_metadata = { audiences = { quoted }, subjects = { quoted } }
+
+          assert.is_not_nil(storage:set(quoted, key, quoted, long_ttl, current_time, nil, nil, quoted_metadata))
+          assert.equals(quoted, storage:get(quoted, key, current_time))
+
+          local meta_values = storage:read_metadata(quoted, quoted, quoted, time())
+          assert.is_not_nil(meta_values)
+          assert.truthy(meta_values[key])
+
+          assert.is_not_nil(storage:delete(quoted, key, current_time, quoted_metadata))
+          assert.is_nil(storage:get(quoted, key, current_time))
+        end)
+      end
+
       it("SET: simple set does not return errors, GET fetches value correctly", function()
         local ok = storage:set(name, key, value, long_ttl, current_time)
         assert.is_not_nil(ok)

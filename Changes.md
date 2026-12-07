@@ -78,6 +78,10 @@ All notable changes to `lua-resty-session` will be documented in this file.
   session: the unused bits of the last character of the header (and of the data) were not
   checked, the cookie of a storage session could have anything after the header, and a cookie
   session anything between the header and the data; now any change of a cookie rejects it
+- fix(mysql, postgres): the values were put into the SQL queries in quotes, but without escaping,
+  so e.g. a quote in an audience or a subject given to `read_metadata`, or in the cookie name,
+  broke the query (an SQL injection); now the values are quoted with `ngx.quote_sql_str` (MySQL)
+  and the `escape_literal` of pgmoon (Postgres)
 - fix(session): `store_metadata` raised an error on save when the subject was a number (e.g. a
   numeric user id set with `session:set_subject`); now it is stored in its string form (as are
   the revocations by subject), and an empty subject is not stored
