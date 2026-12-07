@@ -621,21 +621,19 @@ library cannot tell these apart.
 
 The session is then a new session, as after any session that does not open, so
 for example a new login replaces the reused cookie. `session:get_reused` gives
-the identity of the reused session (`audience`, `subject`, `sid`, and `issuer`),
-so that the application can react to it:
+the identity of the reused session (`aud`, `sub`, `sid`, and `iss`, the names of
+the claims, so it can be passed to `session.revoke`), so that the application can
+react to it:
 
 ```lua
 local session = require("resty.session").open()
 local reused = session:get_reused()
 if reused then
-  ngx.log(ngx.WARN, "reused session of ", reused.subject)
+  ngx.log(ngx.WARN, "reused session of ", reused.sub)
 
   -- e.g. end the login of the identity provider (with revoke = { "sid" }),
   -- which ends every copy of the session
-  require("resty.session").revoke({
-    issuer = reused.issuer,
-    sid = reused.sid,
-  })
+  require("resty.session").revoke(reused)
 end
 ```
 
@@ -679,10 +677,10 @@ require("resty.session").init({
 })
 
 -- e.g. on a back-channel logout (after validating the logout token)
-local ok, err = require("resty.session").revoke({
-  issuer = logout_token.iss,
-  sid = logout_token.sid,   -- or: subject = logout_token.sub
-})
+local ok, err = require("resty.session").revoke(logout_token)
+
+-- or e.g. to log a user out everywhere
+local ok, err = require("resty.session").revoke({ iss = issuer, sub = subject })
 ```
 
 How it works:
@@ -1276,17 +1274,23 @@ local ok, err, exists, destroyed = require "resty.session".destroy({
 **syntax:** *ok, err = session.revoke(options, configuration)*
 
 Revokes the sessions of a sid or of a subject that were authenticated at or
-before now, without a session cookie. The `options` table has either `sid` or
-`subject`, and optionally `issuer` and `ttl` (in seconds). The kind must be
-enabled with the `revoke` configuration. The revocation applies to every
-audience that has the sid or the subject, so `audience` is not accepted. See
+before now, without a session cookie. The `options` table has `sid` and/or
+`sub`, and optionally `iss` and `ttl` (in seconds). These are the names of the
+claims of an OpenID Connect logout token, so a logout token can be passed as it
+is, and so can the identity of a reused session (`session:get_reused`). The
+other claims, e.g. `aud`, are ignored: the revocation applies to every audience
+that has the sid or the subject. The library does not validate the token, so
+validate it first. When both `sid` and `sub` are given, the sessions of the sid
+are revoked, or with only `"subject"` revocations enabled, the sessions of the
+subject. When neither is given (e.g. a reused session without them), it returns
+`nil, "revoke requires a sid or a sub"`. A numeric `sub` is the same as its
+string form, as `session:set_subject` also takes numbers. The kind must be
+enabled with the `revoke` configuration. See
 [Session Revocation by Sid or Subject](#session-revocation-by-sid-or-subject).
 
 ```lua
-local ok, err = require "resty.session".revoke({
-  issuer = logout_token.iss,
-  sid = logout_token.sid,
-})
+-- after validating the logout token
+local ok, err = require "resty.session".revoke(logout_token)
 ```
 
 See [configuration](#configuration) for possible configuration settings.
@@ -1720,7 +1724,7 @@ then a new session. See [Reused Sessions](#reused-sessions).
 ```lua
 local session = require "resty.session".open()
 if session:is_reused() then
-  ngx.log(ngx.WARN, "reused session of ", session:get_reused().subject)
+  ngx.log(ngx.WARN, "reused session of ", session:get_reused().sub)
 end
 ```
 
@@ -1729,14 +1733,15 @@ end
 
 **syntax:** *reused = session:get_reused()*
 
-Returns the identity of the reused session (`{ audience, subject, sid, issuer }`)
-when `session:is_reused` returns `true`, otherwise `nil`.
+Returns the identity of the reused session (`{ aud, sub, sid, iss }`, the names
+of the claims, so it can be passed to [`session.revoke`](#sessionrevoke)) when
+`session:is_reused` returns `true`, otherwise `nil`.
 
 ```lua
 local session = require "resty.session".open()
 local reused = session:get_reused()
 if reused then
-  require "resty.session".revoke({ issuer = reused.issuer, sid = reused.sid })
+  require "resty.session".revoke(reused)
 end
 ```
 

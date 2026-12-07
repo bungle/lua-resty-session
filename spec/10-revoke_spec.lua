@@ -131,7 +131,7 @@ for _, st in ipairs(storages.names) do
         local cookies2 = login({ subject = john, sid = sid2 })
         local other = login({ subject = jane })
 
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
 
         local _, ok, err = open(cookies)
         assert.is_nil(ok)
@@ -143,9 +143,42 @@ for _, st in ipairs(storages.names) do
         assert.is_true(ok)
       end)
 
+      it("revokes the sessions of a numeric subject by its string form", function()
+        load_session()
+        local numeric = math.random(1, 2 ^ 31)
+        local cookies = login({ subject = numeric })
+        local other = login({ subject = numeric + 1 })
+
+        local _, ok = open(cookies)
+        assert.is_true(ok)
+
+        -- e.g. the sub of a logout token
+        assert.is_true(revoke({ sub = tostring(numeric) }))
+
+        local err
+        _, ok, err = open(cookies)
+        assert.is_nil(ok)
+        assert.equals("session revoked", err)
+        _, ok = open(other)
+        assert.is_true(ok)
+
+        -- also by the number (e.g. the sub of a reused session)
+        assert.is_true(revoke({ sub = numeric + 1 }))
+        _, ok, err = open(other)
+        assert.is_nil(ok)
+        assert.equals("session revoked", err)
+      end)
+
+      it("opens a session with an empty subject", function()
+        load_session()
+        local cookies = login({ subject = "" })
+        local _, ok = open(cookies)
+        assert.is_true(ok)
+      end)
+
       it("does not revoke the sessions authenticated after the revocation", function()
         load_session()
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
         sleep(1) -- the times are in seconds
         local cookies = login({ subject = john })
 
@@ -159,7 +192,7 @@ for _, st in ipairs(storages.names) do
         local b = login({ subject = john, sid = sid1, issuer = "https://b.example" })
         local none = login({ subject = john, sid = sid1 })
 
-        assert.is_true(revoke({ issuer = "https://a.example", sid = sid1 }))
+        assert.is_true(revoke({ iss = "https://a.example", sid = sid1 }))
 
         local _, ok = open(a)
         assert.is_nil(ok)
@@ -168,7 +201,7 @@ for _, st in ipairs(storages.names) do
         _, ok = open(none)
         assert.is_true(ok)
 
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
 
         _, ok = open(b)
         assert.is_true(ok)
@@ -184,7 +217,7 @@ for _, st in ipairs(storages.names) do
         s:set_subject(jane)
         cookies = assert(save(s))
 
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
 
         local ok, err
         s, ok, err = open(cookies, { audience = "a1" })
@@ -208,7 +241,7 @@ for _, st in ipairs(storages.names) do
       it("does not restore a revoked session from the remember cookie", function()
         load_session()
         local cookies = login({ subject = john }, { remember = true })
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
 
         local _, ok = open({ remember = cookies.remember }, { remember = true })
         assert.is_nil(ok)
@@ -221,7 +254,7 @@ for _, st in ipairs(storages.names) do
         s:set_subject(jane)
         cookies = assert(save(s))
 
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
 
         -- remember is turned on through the other audience
         local ok
@@ -257,7 +290,7 @@ for _, st in ipairs(storages.names) do
         assert(s:save())
         local restored = { session = extract_cookie(cookie_name, headers["Set-Cookie"]) }
 
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
 
         local err
         _, ok, err = open(restored)
@@ -279,7 +312,7 @@ for _, st in ipairs(storages.names) do
       it("keeps the time of a login added to a session with other audiences", function()
         load_session()
         local cookies = login({ subject = john }, { audience = "a1" })
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
         sleep(1) -- the times are in seconds
 
         local s, ok = open(cookies, { audience = "a2" })
@@ -303,7 +336,7 @@ for _, st in ipairs(storages.names) do
         local s = open(cookies)
         local before = s:get_property("absolute-timeout")
         assert.is_true(before < 60)
-        assert.is_true(revoke({ subject = jane }))
+        assert.is_true(revoke({ sub = jane }))
         sleep(1) -- the times are in seconds
         s:set_subject(jane)
         cookies = assert(save(s))
@@ -315,7 +348,7 @@ for _, st in ipairs(storages.names) do
         -- the absolute timeout is not restarted (the seconds may tick between)
         assert.is_true(s:get_property("absolute-timeout") <= before - 1)
 
-        assert.is_true(revoke({ subject = jane }))
+        assert.is_true(revoke({ sub = jane }))
         local _, err
         _, ok, err = open(cookies)
         assert.is_nil(ok)
@@ -327,7 +360,7 @@ for _, st in ipairs(storages.names) do
         local cookies = login({ subject = john })
 
         local s = open(cookies)
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
         s:set_subject(john)
         cookies = assert(save(s))
 
@@ -341,7 +374,7 @@ for _, st in ipairs(storages.names) do
         local cookies = login({ subject = john })
 
         local s = open(cookies)
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
         sleep(1) -- the times are in seconds
         s:set_subject(jane)
         s:set_subject(john)
@@ -356,7 +389,7 @@ for _, st in ipairs(storages.names) do
         local cookies = login({ subject = john })
 
         load_session()
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
 
         local _, ok, err = open(cookies)
         assert.is_nil(ok)
@@ -369,7 +402,7 @@ for _, st in ipairs(storages.names) do
         local _, ok = open(cookies) -- caches that there is no revocation
         assert.is_true(ok)
 
-        assert.is_true(revoke({ subject = john }))
+        assert.is_true(revoke({ sub = john }))
 
         local err
         _, ok, err = open(cookies)
@@ -381,7 +414,7 @@ for _, st in ipairs(storages.names) do
         load_session({ revoke = { "sid" } })
         local cookies = login({ subject = john, sid = sid1 })
 
-        local ok, err = session.revoke({ subject = john })
+        local ok, err = session.revoke({ sub = john })
         assert.is_nil(ok)
         assert.equals("revoking sessions by subject is not enabled", err)
 
@@ -405,16 +438,67 @@ for _, st in ipairs(storages.names) do
         assert.is_true(session.revoke({ sid = sid1, ttl = 60 }))
       end)
 
+      it("revokes with a logout token that has both a sid and a sub by the sid", function()
+        load_session()
+        local cookies = login({ subject = john, sid = sid1, issuer = "https://a.example" })
+        local other = login({ subject = john, sid = sid2, issuer = "https://a.example" })
+
+        -- the other claims of the token are ignored
+        assert.is_true(revoke({
+          iss = "https://a.example",
+          sub = john,
+          sid = sid1,
+          aud = "client",
+          iat = ngx.time(),
+          jti = "id",
+          events = { ["http://schemas.openid.net/event/backchannel-logout"] = {} },
+        }))
+
+        local _, ok, err = open(cookies)
+        assert.is_nil(ok)
+        assert.equals("session revoked", err)
+        _, ok = open(other)
+        assert.is_true(ok)
+      end)
+
+      it("revokes with a logout token that has both a sid and a sub by the sub without sid revocations", function()
+        load_session({ revoke = { "subject" } })
+        local cookies = login({ subject = john, sid = sid1 })
+        local other = login({ subject = john, sid = sid2 })
+        local jane_cookies = login({ subject = jane, sid = sid1 })
+
+        assert.is_true(revoke({ sub = john, sid = sid1 }))
+
+        local _, ok = open(cookies)
+        assert.is_nil(ok)
+        _, ok = open(other)
+        assert.is_nil(ok)
+        _, ok = open(jane_cookies)
+        assert.is_true(ok)
+      end)
+
+      it("returns an error without a sid and a sub", function()
+        load_session()
+        local ok, err = session.revoke({ iss = "https://a.example", aud = "client" })
+        assert.is_nil(ok)
+        assert.equals("revoke requires a sid or a sub", err)
+      end)
+
+      it("does not revoke with a logout token that has both a sid and a sub without revocations", function()
+        load_session({ revoke = false })
+        local ok, err = session.revoke({ sub = john, sid = sid1 })
+        assert.is_nil(ok)
+        assert.equals("revoking sessions by subject is not enabled", err)
+      end)
+
       it("validates the options", function()
         load_session()
         assert.has_error(function() session.revoke() end, "invalid revoke options")
-        assert.has_error(function() session.revoke({}) end, "revoke requires either a sid or a subject")
-        assert.has_error(function() session.revoke({ sid = "a", subject = "b" }) end,
-                         "revoke requires either a sid or a subject")
+        assert.has_error(function() session.revoke({ sub = "" }) end, "invalid sub")
+        assert.has_error(function() session.revoke({ sub = {} }) end, "invalid sub")
+        assert.has_error(function() session.revoke({ sub = "a", iss = 1 }) end, "invalid iss")
         assert.has_error(function() session.revoke({ sid = "" }) end, "invalid sid")
         assert.has_error(function() session.revoke({ sid = "a", ttl = 0 }) end, "invalid revoke ttl")
-        assert.has_error(function() session.revoke({ subject = "a", audience = "b" }) end,
-                         "revoke does not support audience")
       end)
     end)
   end

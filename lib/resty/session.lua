@@ -14,6 +14,7 @@ local clear_request_header = ngx.req.clear_header
 local set_request_header = ngx.req.set_header
 local setmetatable = setmetatable
 local http_time = ngx.http_time
+local tostring = tostring
 local tonumber = tonumber
 local select = select
 local assert = assert
@@ -100,6 +101,7 @@ local MAX_COOKIES_SIZE   = MAX_COOKIES * MAX_COOKIE_SIZE     --    36864 bytes
 local MAX_CREATION_TIME  = 2 ^ (CREATION_TIME_SIZE  * 8) - 1 --   ~34789 years
 local MAX_ROLLING_OFFSET = 2 ^ (ROLLING_OFFSET_SIZE * 8) - 1 --     ~136 years
 local MAX_IDLING_OFFSET  = 2 ^ (IDLING_OFFSET_SIZE  * 8) - 1 --     ~194 days
+local MAX_SAFE_INTEGER   = 2 ^ 53                            -- the integers of a double
 local MAX_DATA_SIZE      = 2 ^ (DATA_SIZE           * 8) - 1 -- 16777215 bytes
 local MAX_TTL            = 34560000                          --      400 days
 -- see: https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis-20#section-5.5
@@ -475,6 +477,27 @@ local function handle_revocation_error(self, err, msg)
 end
 
 
+-- Returns the string form of a subject or a sid for the revocation marks and the
+-- session metadata, or `nil` when there is none: `session:set_subject` also takes
+-- e.g. a numeric user id, and a logout token has it as a string. An empty string
+-- is no value.
+local function get_identity_value(value)
+  local value_type = type(value)
+  if value_type == "string" then
+    if value ~= "" then
+      return value
+    end
+
+  elseif value_type == "number" then
+    if value % 1 == 0 and value >= -MAX_SAFE_INTEGER and value <= MAX_SAFE_INTEGER then
+      return fmt("%d", value)
+    end
+
+    return tostring(value)
+  end
+end
+
+
 --
 -- Revocation marks.
 --
@@ -485,8 +508,6 @@ end
 -- in the revocation storage, under a hash of the kind, the issuer, and the value,
 -- so that they have the size of a session key and do not reveal the subjects.
 local is_entry_revoked, write_revocation_mark do
-  local tostring = tostring
-
   local REVOKE_KINDS = { "sid", "subject" }
   local REVOKE_ENTRY_INDEXES = { sid = 4, subject = 3 }
 
@@ -578,7 +599,7 @@ local is_entry_revoked, write_revocation_mark do
     local revoke = self.revoke_kinds
     for i = 1, #REVOKE_KINDS do
       local kind = REVOKE_KINDS[i]
-      local value = revoke[kind] and entry[REVOKE_ENTRY_INDEXES[kind]]
+      local value = revoke[kind] and get_identity_value(entry[REVOKE_ENTRY_INDEXES[kind]])
       if value then
         local key, err = get_mark_key(kind, entry[5], value)
         if not key then
@@ -1155,7 +1176,7 @@ local function get_store_metadata(self)
   local count = #data
   if count == 1 then
     local audience = data[1][2]
-    local subject = data[1][3]
+    local subject = get_identity_value(data[1][3])
     if audience and subject then
       audience = encode_base64url(audience)
       subject = self.hash_subject(subject)
@@ -1173,7 +1194,7 @@ local function get_store_metadata(self)
   local index = 0
   for i = 1, count do
     local audience = data[i][2]
-    local subject = data[i][3]
+    local subject = get_identity_value(data[i][3])
     if audience and subject then
       audience = encode_base64url(audience)
       subject = self.hash_subject(subject)
@@ -1822,13 +1843,14 @@ local function open(self, remember, meta_only)
     -- not get the new cookie, or someone else has a copy of it. It is rejected,
     -- and this stays a new session, but the identity of the session is kept,
     -- so that the application can react to it (see session:get_reused).
-    local reused = { audience = audience }
+    -- the names of the claims, so that it can be passed to session.revoke
+    local reused = { aud = audience }
     for i = 1, #data do
       local entry = data[i]
       if entry[2] == audience then
-        reused.subject = entry[3]
-        reused.sid     = entry[4]
-        reused.issuer  = entry[5]
+        reused.sub = entry[3]
+        reused.sid = entry[4]
+        reused.iss = entry[5]
         break
       end
     end
@@ -2266,7 +2288,6 @@ local function save(self, state, remember)
         revocation_cache_set(cookie_name, old_key, current_time + self.stale_ttl, self.revocation_cache_ttl)
       end
     end
-
   end
 
   header["Set-Cookie"] = cookies
@@ -3273,7 +3294,7 @@ end
 -- @usage
 -- local session = require("resty.session").open()
 -- if session:is_reused() then
---   ngx.log(ngx.WARN, "reused session of ", session:get_reused().subject)
+--   ngx.log(ngx.WARN, "reused session of ", session:get_reused().sub)
 -- end
 function metatable:is_reused()
   return self.reused ~= false
@@ -3287,19 +3308,17 @@ end
 -- identity of the reused session for the audience of this session, so that the
 -- application can react to the reuse, e.g. revoke the login of the identity
 -- provider with @{module.revoke|session.revoke} (see also the `revoke_reuse`
--- @{configuration}).
+-- @{configuration}). The fields have the names of the claims, so the identity
+-- can be passed to @{module.revoke|session.revoke} as it is.
 --
 -- @function instance:get_reused
--- @treturn table|nil `{ audience, subject, sid, issuer }` of the reused session, or `nil`
+-- @treturn table|nil `{ aud, sub, sid, iss }` of the reused session, or `nil`
 --
 -- @usage
 -- local session = require("resty.session").open()
 -- local reused = session:get_reused()
 -- if reused then
---   require("resty.session").revoke({
---     issuer = reused.issuer,
---     sid = reused.sid,
---   })
+--   require("resty.session").revoke(reused)
 -- end
 function metatable:get_reused()
   return self.reused or nil
@@ -4492,41 +4511,55 @@ end
 -- enabled with the `revoke` @{configuration}, and the issuer must be the one that
 -- the sessions have (see @{instance:set_issuer|session:set_issuer}).
 --
+-- The options use the names of the claims of a logout token (`iss`, `sub`,
+-- and `sid`), so that a validated logout token (or the identity of a reused
+-- session, see @{instance:get_reused|session:get_reused}) can be passed as it
+-- is. The other claims, e.g. `aud`, are ignored: the revocation applies to every
+-- audience that has the sid or the subject. The library does not validate the
+-- token. When both `sid` and `sub` are given, the sessions of the sid are
+-- revoked, or with only `"subject"` revocations enabled, the sessions of the
+-- subject. When neither is given, it returns an error. A numeric `sub` is the
+-- same as its string form, as @{instance:set_subject|session:set_subject} also
+-- takes numbers.
+--
 -- The revocation is kept for `ttl` seconds, which defaults to the longer of
 -- `absolute_timeout` and `remember_absolute_timeout`, plus `stale_ttl`. It must
 -- be given when either of the absolute timeouts is `0`.
 --
 -- @function module.revoke
--- @tparam table options `sid` or `subject`, and optionally `issuer` and `ttl`
+-- @tparam table options `sid` and/or `sub`, and optionally `iss` and `ttl`
 -- @tparam[opt] table configuration session @{configuration} overrides
 -- @treturn true|nil ok
 -- @treturn string error message
 --
 -- @usage
--- local ok, err = require("resty.session").revoke({
---   issuer = logout_token.iss,
---   sid = logout_token.sid,
--- })
+-- -- after validating the logout token
+-- local ok, err = require("resty.session").revoke(logout_token)
 function session.revoke(options, configuration)
   assert(type(options) == "table", "invalid revoke options")
   local sid = options.sid
-  local subject = options.subject
-  local issuer = options.issuer
+  local sub = options.sub
+  local iss = options.iss
   local ttl = options.ttl
   assert(sid == nil or (type(sid) == "string" and sid ~= ""), "invalid sid")
-  assert(subject == nil or (type(subject) == "string" and subject ~= ""), "invalid subject")
-  assert((sid == nil) ~= (subject == nil), "revoke requires either a sid or a subject")
-  assert(issuer == nil or type(issuer) == "string", "invalid issuer")
+  assert(sub == nil or (type(sub) == "string" and sub ~= "") or type(sub) == "number", "invalid sub")
+  assert(iss == nil or type(iss) == "string", "invalid iss")
   assert(ttl == nil or (type(ttl) == "number" and ttl > 0), "invalid revoke ttl")
-  -- the marks apply to every audience
-  assert(options.audience == nil, "revoke does not support audience")
+
+  -- e.g. the identity of a reused session that has neither
+  if not sid and not sub then
+    return nil, "revoke requires a sid or a sub"
+  end
 
   local self = session.new(configuration)
   if sid then
-    return write_revocation_mark(self, "sid", issuer, sid, ttl)
+    local revoke_kinds = self.revoke_kinds
+    if not sub or (revoke_kinds and revoke_kinds.sid) then
+      return write_revocation_mark(self, "sid", iss, sid, ttl)
+    end
   end
 
-  return write_revocation_mark(self, "subject", issuer, subject, ttl)
+  return write_revocation_mark(self, "subject", iss, get_identity_value(sub), ttl)
 end
 
 
