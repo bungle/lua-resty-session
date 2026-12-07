@@ -1447,6 +1447,29 @@ local function derive_aes_key(ikm, sid, remember_safety)
 end
 
 
+-- The characters that can end the base64url encoding of a value, by the length of
+-- the encoding modulo 4: the unused bits of the last character are zero in the
+-- encoding that the library writes, so the other characters are rejected (they
+-- decode to the same value, so the cookie would open although it was changed).
+local CANONICAL_LAST_BYTES = {
+  -- 4 unused bits
+  [2] = { [byte("A")] = true, [byte("Q")] = true, [byte("g")] = true, [byte("w")] = true },
+  -- 2 unused bits
+  [3] = {
+    [byte("A")] = true, [byte("E")] = true, [byte("I")] = true, [byte("M")] = true,
+    [byte("Q")] = true, [byte("U")] = true, [byte("Y")] = true, [byte("c")] = true,
+    [byte("g")] = true, [byte("k")] = true, [byte("o")] = true, [byte("s")] = true,
+    [byte("w")] = true, [byte("0")] = true, [byte("4")] = true, [byte("8")] = true,
+  },
+}
+
+
+local function is_canonical_base64url(value)
+  local bytes = CANONICAL_LAST_BYTES[#value % 4]
+  return not bytes or bytes[byte(value, -1)] == true
+end
+
+
 -- How far the session is opened:
 --
 -- * `nil`: the whole session, with its data decrypted
@@ -1468,9 +1491,14 @@ local function open(self, remember, meta_only)
     return nil, "missing session cookie"
   end
 
+  -- the cookie of a storage session has only the header
+  if storage and #cookie ~= HEADER_ENCODED_SIZE then
+    return nil, "invalid session cookie"
+  end
+
   local header_decoded do
     header_decoded = sub(cookie, 1, HEADER_ENCODED_SIZE)
-    if #header_decoded ~= HEADER_ENCODED_SIZE then
+    if #header_decoded ~= HEADER_ENCODED_SIZE or not is_canonical_base64url(header_decoded) then
       return nil, "invalid session header"
     end
     local err
@@ -1746,7 +1774,8 @@ local function open(self, remember, meta_only)
       end
 
       if cookie_chunks == 1 then
-        initial_chunk = sub(cookie, -data_size)
+        -- the payload follows the header (its size is checked below)
+        initial_chunk = sub(cookie, HEADER_ENCODED_SIZE + 1)
         ciphertext = initial_chunk
 
       else
@@ -1765,7 +1794,7 @@ local function open(self, remember, meta_only)
       end
     end
 
-    if #ciphertext ~= data_size then
+    if #ciphertext ~= data_size or not is_canonical_base64url(ciphertext) then
       return nil, "invalid session payload"
     end
 
