@@ -61,9 +61,7 @@
 
 <h1>Module <code>resty.session.utils</code></h1>
 <p>Common utilities for the session library and the storage backends.</p>
-<p>
-
-</p>
+<p></p>
 
 
 <h2><a href="#Functions">Functions</a></h2>
@@ -283,24 +281,22 @@
     <strong>bpack (size, value)</strong>
     </dt>
     <dd>
-
-<p>Binary pack an unsigned integer. </p>
+    <p>Binary pack an unsigned integer.</p>
 
 <p> Returns a binary packed version of an integer in the little endian unsigned format.</p>
 
 <p> The size can be:</p>
 
 <ul>
-    <li><code>1</code>, pack the input as a little endian unsigned char (<code>&lt;C</code>)</li>
-    <li><code>2</code>, pack the input as a little endian unsigned short (<code>&lt;S</code>)</li>
-    <li><code>3</code>, pack the input as a little endian unsigned integer (truncated) (<code>&lt;I</code>)</li>
-    <li><code>4</code>, pack the input as a little endian unsigned integer (<code>&lt;I</code>)</li>
-    <li><code>5</code>, pack the input as a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
-    <li><code>6</code>, pack the input as a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
-    <li><code>7</code>, pack the input as a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
-    <li><code>8</code>, pack the input as a little endian unsigned long (<code>&lt;L</code>)</li>
+<li><code>1</code>, pack the input as a little endian unsigned char (<code>&lt;C</code>)</li>
+<li><code>2</code>, pack the input as a little endian unsigned short (<code>&lt;S</code>)</li>
+<li><code>3</code>, pack the input as a little endian unsigned integer (truncated) (<code>&lt;I</code>)</li>
+<li><code>4</code>, pack the input as a little endian unsigned integer (<code>&lt;I</code>)</li>
+<li><code>5</code>, pack the input as a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
+<li><code>6</code>, pack the input as a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
+<li><code>7</code>, pack the input as a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
+<li><code>8</code>, pack the input as a little endian unsigned long (<code>&lt;L</code>)</li>
 </ul>
-
 
 
 
@@ -337,24 +333,22 @@
     <strong>bunpack (size, value)</strong>
     </dt>
     <dd>
-
-<p>Binary unpack an unsigned integer. </p>
+    <p>Binary unpack an unsigned integer.</p>
 
 <p> Returns a number from a little endian unsigned binary packed format.</p>
 
 <p> The size can be:</p>
 
 <ul>
-    <li><code>1</code>, unpack the input from a little endian unsigned char (<code>&lt;C</code>)</li>
-    <li><code>2</code>, unpack the input from a little endian unsigned short (<code>&lt;S</code>)</li>
-    <li><code>3</code>, unpack the input from a little endian unsigned integer (truncated) (<code>&lt;I</code>)</li>
-    <li><code>4</code>, unpack the input from a little endian unsigned integer (<code>&lt;I</code>)</li>
-    <li><code>5</code>, unpack the input from a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
-    <li><code>6</code>, unpack the input from a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
-    <li><code>7</code>, unpack the input from a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
-    <li><code>8</code>, unpack the input from a little endian unsigned long (<code>&lt;L</code>)</li>
+<li><code>1</code>, unpack the input from a little endian unsigned char (<code>&lt;C</code>)</li>
+<li><code>2</code>, unpack the input from a little endian unsigned short (<code>&lt;S</code>)</li>
+<li><code>3</code>, unpack the input from a little endian unsigned integer (truncated) (<code>&lt;I</code>)</li>
+<li><code>4</code>, unpack the input from a little endian unsigned integer (<code>&lt;I</code>)</li>
+<li><code>5</code>, unpack the input from a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
+<li><code>6</code>, unpack the input from a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
+<li><code>7</code>, unpack the input from a little endian unsigned long (truncated) (<code>&lt;L</code>)</li>
+<li><code>8</code>, unpack the input from a little endian unsigned long (<code>&lt;L</code>)</li>
 </ul>
-
 
 
 
@@ -394,20 +388,18 @@
     <strong>trim (value)</strong>
     </dt>
     <dd>
-
-<p>Trim whitespace from the start and from the end of a string. </p>
+    <p>Trim whitespace from the start and from the end of a string.</p>
 
 <p> Characters that are trimmed:</p>
 
 <ul>
-    <li>space <code>&quot; &quot;</code></li>
-    <li>tab <code>&quot;\t&quot;</code></li>
-    <li>carriage return <code>&quot;\r&quot;</code></li>
-    <li>line feed <code>&quot;\n&quot;</code></li>
-    <li>vertical tab <code>&quot;\v&quot;</code></li>
-    <li>form feed <code>&quot;\f&quot;</code></li>
+<li>space <code>&quot; &quot;</code></li>
+<li>tab <code>&quot;\t&quot;</code></li>
+<li>carriage return <code>&quot;\r&quot;</code></li>
+<li>line feed <code>&quot;\n&quot;</code></li>
+<li>vertical tab <code>&quot;\v&quot;</code></li>
+<li>form feed <code>&quot;\f&quot;</code></li>
 </ul>
-
 
 
 
@@ -850,7 +842,7 @@
     <strong>derive_aes_gcm_256_key_and_iv (ikm, nonce[, safety])</strong>
     </dt>
     <dd>
-    Derive a new AES-256 GCM-mode key and initialization vector. </p>
+    Derive a new AES-256 GCM-mode key and initialization vector.</p>
 
 <p> The safety can be:
  * <code>nil</code> or <code>&quot;None&quot;</code>: the key and the iv will be derived using HKDF with SHA-256, except that in FIPS mode it uses PBKDF2 with SHA-256 (a single iteration).
@@ -1098,7 +1090,7 @@
     <strong>load_storage (storage[, configuration])</strong>
     </dt>
     <dd>
-    Loads a session storage and creates a new instance using the session configuration. </p>
+    Loads a session storage and creates a new instance using the session configuration.</p>
 
 <p> The storage can be <code>&quot;dshm&quot;</code>, <code>&quot;file&quot;</code>, <code>&quot;memcached&quot;</code> (or <code>&quot;memcache&quot;</code>), <code>&quot;mysql&quot;</code>
  (or <code>&quot;mariadb&quot;</code>), <code>&quot;postgres&quot;</code> (or <code>&quot;postgresql&quot;</code>), <code>&quot;redis&quot;</code>, <code>&quot;shm&quot;</code>, or the name
@@ -1386,7 +1378,7 @@ flags = utils.<span class="function-name">set_flag</span>(flags, FLAG_BONE)
     </dt>
     <dd>
     Function to extract the next key and exp from a serialized
- metadata list, starting from the index. </p>
+ metadata list, starting from the index.</p>
 
 <p> On a decode error, it returns <code>nil</code> and the error message.
 
@@ -1429,7 +1421,7 @@ flags = utils.<span class="function-name">set_flag</span>(flags, FLAG_BONE)
     </dt>
     <dd>
     Function to filter out the latest valid key:exp from a
- serialized list, used to store session metadata. </p>
+ serialized list, used to store session metadata.</p>
 
 <p> It returns all the keys that are not invalidated and have not expired by the
  current time.
@@ -1468,7 +1460,7 @@ flags = utils.<span class="function-name">set_flag</span>(flags, FLAG_BONE)
 </div> <!-- id="main" -->
 <div id="about">
 <i>generated by <a href="http://github.com/lunarmodules/LDoc">LDoc 1.5.0</a></i>
-<i style="float:right;">Last updated 2026-12-15 14:58:06 </i>
+<i style="float:right;">Last updated 2026-12-15 15:11:03 </i>
 </div> <!-- id="about" -->
 </div> <!-- id="container" -->
 </body>

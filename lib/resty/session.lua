@@ -3933,7 +3933,7 @@ end
 
 
 local session = {
-  _VERSION = "4.5.0",
+  _VERSION = "4.5.1",
   metatable = metatable,
 }
 
@@ -3974,7 +3974,7 @@ local session = {
 -- @field idling_timeout The idling timeout specifies how long the session can be inactive until it is considered invalid, e.g. `900` (defaults to `900`, or 15 minutes) (in seconds).
 -- @field rolling_timeout The rolling timeout specifies how long the session can be used until it needs to be renewed, e.g. `3600` (defaults to `3600`, or an hour) (in seconds).
 -- @field absolute_timeout The absolute timeout limits how long the session can be renewed, until re-authentication is required, e.g. `86400` (defaults to `86400`, or a day) (in seconds).
--- @field remember_rolling_timeout The remember timeout specifies how long the persistent session is considered valid, e.g. `604800` (defaults to `604800`, or a week) (in seconds).
+-- @field remember_rolling_timeout The remember rolling timeout specifies how long the persistent session can be used until it needs to be renewed, e.g. `604800` (defaults to `604800`, or a week) (in seconds).
 -- @field remember_absolute_timeout The remember absolute timeout limits how long the persistent session can be renewed, until re-authentication is required, e.g. `2592000` (defaults to `2592000`, or 30 days) (in seconds).
 -- @field hash_storage_key Whether to hash or not the storage key. With the storage key hashed, it is impossible to decrypt data on the server side without having a cookie too (defaults to `false`).
 -- @field hash_subject Whether to hash or not the subject when `store_metadata` is enabled, e.g. for PII reasons (defaults to `false`).
