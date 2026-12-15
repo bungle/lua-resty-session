@@ -2,6 +2,18 @@
 
 All notable changes to `lua-resty-session` will be documented in this file.
 
+## [Unreleased]
+### Fixed
+- fix(session): `storage = "cookie"` (or `false`) and `revocation = false` passed to `session.new`
+  (or to the other constructors and helpers) did not override the `storage` and `revocation`
+  configured with `session.init`, so the session still used them; now they do
+- fix(session): `bind = {}` kept the empty table as the binding flags; now it binds nothing
+- fix(utils): `utils.load_storage` of `"memcached"`, `"mysql"`, and `"postgres"` (and their
+  aliases) raised an error without a configuration
+- fix(utils): `utils.table_is_empty` returned `true` for a non-empty table when
+  `table.isempty` is not available
+
+
 ## [4.5.0] - 2026-12-07
 ### Added
 - feat(session): `session:set_sid` and `session:get_sid` to keep the session id of an
