@@ -12,6 +12,10 @@ All notable changes to `lua-resty-session` will be documented in this file.
   aliases) raised an error without a configuration
 - fix(utils): `utils.table_is_empty` returned `true` for a non-empty table when
   `table.isempty` is not available
+- docs: fixed the documentation where it contradicted the code, e.g. the MySQL and Postgres
+  table options are `table` and `table_meta` (not `table_name` and `table_name_meta`), the
+  Redis Sentinel `socket` option does not exist, the storage `get` and `delete` methods are
+  also given the current time, and PBKDF2 derives the keys from the IKM
 
 
 ## [4.5.0] - 2026-12-07
