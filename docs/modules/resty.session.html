@@ -315,7 +315,7 @@
     <strong>instance.info:save ()</strong>
     </dt>
     <dd>
-    Save information. </p>
+    Save information.</p>
 
 <p> With server-side storage, it updates only the backend storage and does not
  send a new session cookie, but when <code>remember</code> is enabled and the request
@@ -473,7 +473,7 @@
     <strong>instance:set_audience (audience)</strong>
     </dt>
     <dd>
-    Set the session audience. </p>
+    Set the session audience.</p>
 
 <p> The audience namespaces the sessions of a cookie: a single cookie can hold
  several sessions, one for each audience, each with its own data, subject,
@@ -512,7 +512,7 @@ session:<span class="function-name">set_audience</span>(<span class="string">"my
     <strong>instance:get_audience ()</strong>
     </dt>
     <dd>
-    Get the session audience. </p>
+    Get the session audience.</p>
 
 <p> See <a href="../modules/resty.session.html#instance:set_audience">session:set_audience</a>.
 
@@ -587,7 +587,7 @@ session:<span class="function-name">set_subject</span>(<span class="string">"joh
     <strong>instance:set_sid (sid)</strong>
     </dt>
     <dd>
-    Set the session sid. </p>
+    Set the session sid.</p>
 
 <p> The session id given by an identity provider for the current audience, such
  as the <code>sid</code> claim of OpenID Connect or the <code>SessionIndex</code> of SAML. It is not
@@ -645,7 +645,7 @@ session:<span class="function-name">set_sid</span>(id_token.sid)</pre>
     <strong>instance:set_issuer (issuer)</strong>
     </dt>
     <dd>
-    Set the session issuer. </p>
+    Set the session issuer.</p>
 
 <p> The issuer that authenticated the subject of the current audience, such as
  the <code>iss</code> claim of OpenID Connect. Subjects and sids are unique only within
@@ -706,17 +706,17 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:get_property (name)</strong>
     </dt>
     <dd>
-    Get a session property. </p>
+    Get a session property.</p>
 
 <p> Possible property names:
  * <code>&quot;id&quot;</code>: The 43-byte session id (the same as the nonce, but base64 url-encoded)
  * <code>&quot;nonce&quot;</code>: The 32-byte nonce (the same as the session id, but in raw bytes)
  * <code>&quot;audience&quot;</code>: The current session audience
  * <code>&quot;subject&quot;</code>: The current session subject
- * <code>&quot;timeout&quot;</code>: The closest timeout (in seconds) (what's left of it)
- * <code>&quot;idling-timeout&quot;</code>: The session idling timeout (in seconds) (what's left of it)
- * <code>&quot;rolling-timeout&quot;</code>: The session rolling timeout (in seconds) (what's left of it)
- * <code>&quot;absolute-timeout&quot;</code>: The session absolute timeout (in seconds) (what's left of it)</p>
+ * <code>&quot;timeout&quot;</code>: The closest timeout (in seconds) (what&rsquo;s left of it)
+ * <code>&quot;idling-timeout&quot;</code>: The session idling timeout (in seconds) (what&rsquo;s left of it)
+ * <code>&quot;rolling-timeout&quot;</code>: The session rolling timeout (in seconds) (what&rsquo;s left of it)
+ * <code>&quot;absolute-timeout&quot;</code>: The session absolute timeout (in seconds) (what&rsquo;s left of it)</p>
 
 <p> The timeouts can also be given with underscores (<code>&quot;idling_timeout&quot;</code>,
  <code>&quot;rolling_timeout&quot;</code>, and <code>&quot;absolute_timeout&quot;</code>). A timeout that is disabled
@@ -756,9 +756,9 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:set_remember (value)</strong>
     </dt>
     <dd>
-    Set persistent sessions on/off. </p>
+    Set persistent sessions on/off.</p>
 
-<p> In many login forms, the user is given an option for "remember me".
+<p> In many login forms, the user is given an option for &ldquo;remember me&rdquo;.
  You can call this function based on what the user selected.</p>
 
 <p> A session that was saved with persistent sessions disabled carries that
@@ -805,7 +805,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:is_existing ()</strong>
     </dt>
     <dd>
-    Check whether the request carried an existing session. </p>
+    Check whether the request carried an existing session.</p>
 
 <p> Returns <code>true</code> when <a href="../modules/resty.session.html#instance:open">session:open</a> succeeded (the same as the <code>exists</code>
  value of <a href="../modules/resty.session.html#module.open">session.open</a> and <a href="../modules/resty.session.html#module.start">session.start</a>), and keeps returning it after
@@ -829,7 +829,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:is_stale ()</strong>
     </dt>
     <dd>
-    Check whether the session is stale. </p>
+    Check whether the session is stale.</p>
 
 <p> A stale session was exchanged by another request (with <code>exchange_once</code>).
  It can still be read, touched, refreshed, and destroyed, but not saved:
@@ -860,7 +860,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:is_reused ()</strong>
     </dt>
     <dd>
-    Check whether the session was reused. </p>
+    Check whether the session was reused.</p>
 
 <p> A cookie session (with <code>exchange_once</code>) that another request exchanged for a
  new one, and that is used again after <code>stale_ttl</code>, is rejected:
@@ -895,7 +895,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:get_reused ()</strong>
     </dt>
     <dd>
-    Get the identity of a reused session. </p>
+    Get the identity of a reused session.</p>
 
 <p> When <a href="../modules/resty.session.html#instance:is_reused">session:is_reused</a> returns <code>true</code>, returns the
  identity of the reused session for the audience of this session, so that the
@@ -932,7 +932,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:is_closed ()</strong>
     </dt>
     <dd>
-    Check whether the session is closed. </p>
+    Check whether the session is closed.</p>
 
 <p> A session is closed after it is destroyed, logged out, or closed, and can
  no longer be used. Every successful <a href="../modules/resty.session.html#instance:logout">session:logout</a> closes
@@ -956,7 +956,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:open ()</strong>
     </dt>
     <dd>
-    Open a session. </p>
+    Open a session.</p>
 
 <p> This can be used to open a session.</p>
 
@@ -987,7 +987,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:save ()</strong>
     </dt>
     <dd>
-    Save the session. </p>
+    Save the session.</p>
 
 <p> Saves the session data and issues a new session cookie with a new session id.
  When <code>remember</code> is enabled, it will also issue a new persistent cookie and
@@ -1014,7 +1014,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:touch ()</strong>
     </dt>
     <dd>
-    Touch the session. </p>
+    Touch the session.</p>
 
 <p> Updates the idling offset of the session by sending an updated session cookie.
  It only sends the client cookie and does not write to the storage (with
@@ -1046,11 +1046,11 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:refresh ()</strong>
     </dt>
     <dd>
-    Refresh the session. </p>
+    Refresh the session.</p>
 
 <p> Either saves the session (creating a new session id) or touches the session,
  depending on whether the rolling timeout is getting closer, which means
- by default when 3/4 of the rolling timeout is spent - 45 minutes with the
+ by default when &frac34; of the rolling timeout is spent - 45 minutes with the
  default rolling timeout of an hour. The touch has a threshold, by default one minute,
  so it may be skipped in some cases (you can call <code>session:touch()</code> to force it).</p>
 
@@ -1079,7 +1079,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:logout ()</strong>
     </dt>
     <dd>
-    Log out the session. </p>
+    Log out the session.</p>
 
 <p> Logout either destroys the session or just clears the data for the current audience,
  and saves it (logging out from the current audience).
@@ -1105,7 +1105,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:destroy ()</strong>
     </dt>
     <dd>
-    Destroy the session. </p>
+    Destroy the session.</p>
 
 <p> Destroy the session and clear the cookies.
 
@@ -1130,7 +1130,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:close ()</strong>
     </dt>
     <dd>
-    Close the session. </p>
+    Close the session.</p>
 
 <p> Just closes the session instance so that it cannot be used anymore.
 
@@ -1146,11 +1146,11 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>instance:clear_request_cookie ()</strong>
     </dt>
     <dd>
-    Clear the request session cookie. </p>
+    Clear the request session cookie.</p>
 
 <p> Modifies the request headers by removing the session related
  cookies. This is useful when you use the session library on
- a proxy server and don't want the session cookies to be forwarded
+ a proxy server and don&rsquo;t want the session cookies to be forwarded
  to the upstream service.
 
 
@@ -1181,8 +1181,6 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <ul>
         <li><span class="parameter">...</span>
             <span class="types"><a class="type" href="https://www.lua.org/manual/5.1/manual.html#5.4">string</a></span>
-
-
 
          (<em>optional</em>)
         </li>
@@ -1215,8 +1213,6 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
         <li><span class="parameter">...</span>
             <span class="types"><a class="type" href="https://www.lua.org/manual/5.1/manual.html#5.4">string</a></span>
 
-
-
          (<em>optional</em>)
         </li>
     </ul>
@@ -1247,8 +1243,6 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <ul>
         <li><span class="parameter">...</span>
             <span class="types"><a class="type" href="https://www.lua.org/manual/5.1/manual.html#5.4">string</a></span>
-
-
 
          (<em>optional</em>)
         </li>
@@ -1370,7 +1364,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
          The absolute timeout limits how long the session can be renewed, until re-authentication is required, e.g. <code>86400</code> (defaults to <code>86400</code>, or a day) (in seconds).
         </li>
         <li><span class="parameter">remember_rolling_timeout</span>
-         The remember timeout specifies how long the persistent session is considered valid, e.g. <code>604800</code> (defaults to <code>604800</code>, or a week) (in seconds).
+         The remember rolling timeout specifies how long the persistent session can be used until it needs to be renewed, e.g. <code>604800</code> (defaults to <code>604800</code>, or a week) (in seconds).
         </li>
         <li><span class="parameter">remember_absolute_timeout</span>
          The remember absolute timeout limits how long the persistent session can be renewed, until re-authentication is required, e.g. <code>2592000</code> (defaults to <code>2592000</code>, or 30 days) (in seconds).
@@ -1400,10 +1394,10 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
          A set of headers to send to the downstream, use <code>id</code>, <code>audience</code>, <code>subject</code>, <code>timeout</code>, <code>idling-timeout</code>, <code>rolling-timeout</code>, <code>absolute-timeout</code>. E.g. <code>{ &quot;id&quot;, &quot;timeout&quot; }</code> will set the <code>Session-Id</code> and <code>Session-Timeout</code> response headers when <a href="../modules/resty.session.html#instance:set_headers">set_headers</a> is called.
         </li>
         <li><span class="parameter">storage</span>
-         The storage is responsible for storing the session data, use <code>nil</code>, <code>&quot;cookie&quot;</code>, or <code>false</code> (the data is stored in the cookie), <code>&quot;dshm&quot;</code>, <code>&quot;file&quot;</code>, <code>&quot;memcached&quot;</code>, <code>&quot;mysql&quot;</code>, <code>&quot;postgres&quot;</code>, <code>&quot;redis&quot;</code>, or <code>&quot;shm&quot;</code>, or give the name of a custom module (<code>&quot;custom-storage&quot;</code>), or a <a href="https://www.lua.org/manual/5.1/manual.html#5.5">table</a> that implements the session storage interface (defaults to <code>nil</code>). A <code>&quot;cookie&quot;</code> or <code>false</code> given to <a href="../modules/resty.session.html#module.new">session.new</a> (or <a href="../modules/resty.session.html#module.open">open</a>, <a href="../modules/resty.session.html#module.start">start</a>, etc.) overrides the storage configured with <a href="../modules/resty.session.html#module.init">session.init</a>.
+         The storage is responsible for storing the session data, use <code>nil</code>, <code>&quot;cookie&quot;</code>, or <code>false</code> (the data is stored in the cookie), <code>&quot;dshm&quot;</code>, <code>&quot;file&quot;</code>, <code>&quot;memcached&quot;</code>, <code>&quot;mysql&quot;</code>, <code>&quot;postgres&quot;</code>, <code>&quot;redis&quot;</code>, or <code>&quot;shm&quot;</code>, or give the name of a custom module (<code>&quot;custom-storage&quot;</code>), or a <a href="https://www.lua.org/manual/5.1/manual.html#5.5">table</a> that implements the session storage interface (defaults to <code>nil</code>). A <code>&quot;cookie&quot;</code> or <code>false</code> given to <a href="../modules/resty.session.html#module.new">session.new</a> (or <a href="../modules/resty.session.html#instance:open">open</a>, <a href="../modules/resty.session.html#module.start">start</a>, etc.) overrides the storage configured with <a href="../modules/resty.session.html#module.init">session.init</a>.
         </li>
         <li><span class="parameter">revocation</span>
-         The storage used for the cookie session revocation records, use <code>&quot;dshm&quot;</code>, <code>&quot;file&quot;</code>, <code>&quot;memcached&quot;</code>, <code>&quot;mysql&quot;</code>, <code>&quot;postgres&quot;</code>, <code>&quot;redis&quot;</code>, or <code>&quot;shm&quot;</code>, a custom storage module name, or a storage <a href="https://www.lua.org/manual/5.1/manual.html#5.5">table</a> with set and get methods, or use <code>nil</code> or <code>false</code> to disable it (defaults to <code>nil</code>). A <code>false</code> given to <a href="../modules/resty.session.html#module.new">session.new</a> (or <a href="../modules/resty.session.html#module.open">open</a>, <a href="../modules/resty.session.html#module.start">start</a>, etc.) overrides the revocation configured with <a href="../modules/resty.session.html#module.init">session.init</a>. It is ignored when <code>storage</code> is set.
+         The storage used for the cookie session revocation records, use <code>&quot;dshm&quot;</code>, <code>&quot;file&quot;</code>, <code>&quot;memcached&quot;</code>, <code>&quot;mysql&quot;</code>, <code>&quot;postgres&quot;</code>, <code>&quot;redis&quot;</code>, or <code>&quot;shm&quot;</code>, a custom storage module name, or a storage <a href="https://www.lua.org/manual/5.1/manual.html#5.5">table</a> with set and get methods, or use <code>nil</code> or <code>false</code> to disable it (defaults to <code>nil</code>). A <code>false</code> given to <a href="../modules/resty.session.html#module.new">session.new</a> (or <a href="../modules/resty.session.html#instance:open">open</a>, <a href="../modules/resty.session.html#module.start">start</a>, etc.) overrides the revocation configured with <a href="../modules/resty.session.html#module.init">session.init</a>. It is ignored when <code>storage</code> is set.
         </li>
         <li><span class="parameter">revocation_fail_mode</span>
          Whether a session is trusted when the revocation store cannot be read, use <code>&quot;open&quot;</code> (treat it as not revoked) or <code>&quot;closed&quot;</code> (reject the session). The writes return their errors in both modes (defaults to <code>&quot;open&quot;</code>).
@@ -1457,7 +1451,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>module.init ([configuration])</strong>
     </dt>
     <dd>
-    Initialize the session library. </p>
+    Initialize the session library.</p>
 
 <p> This function can be called on the <a href="../modules/resty.session.html#module.init">init</a> or <code>init_worker</code> phases on OpenResty
  to set the global default configuration to all session instances created by this
@@ -1498,7 +1492,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>module.new ([configuration])</strong>
     </dt>
     <dd>
-    Create a new session. </p>
+    Create a new session.</p>
 
 <p> This creates a new session instance.
 
@@ -1540,7 +1534,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>module.open ([configuration])</strong>
     </dt>
     <dd>
-    Open a session. </p>
+    Open a session.</p>
 
 <p> This can be used to open a session, and it will either return an existing
  session or a new session.
@@ -1585,7 +1579,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>module.start ([configuration])</strong>
     </dt>
     <dd>
-    Start a session and refresh it as needed. </p>
+    Start a session and refresh it as needed.</p>
 
 <p> This can be used to start a session, and it will either return an existing
  session or a new session. In case there is an existing session, the
@@ -1634,7 +1628,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>module.logout ([configuration])</strong>
     </dt>
     <dd>
-    Log out a session. </p>
+    Log out a session.</p>
 
 <p> It logs out from a specific audience.</p>
 
@@ -1692,7 +1686,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>module.destroy ([configuration])</strong>
     </dt>
     <dd>
-    Destroy a session. </p>
+    Destroy a session.</p>
 
 <p> It destroys the whole session and clears the cookies.
 
@@ -1739,7 +1733,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
     <strong>module.revoke (options[, configuration])</strong>
     </dt>
     <dd>
-    Revoke sessions. </p>
+    Revoke sessions.</p>
 
 <p> Revokes the sessions of a sid (see <a href="../modules/resty.session.html#instance:set_sid">session:set_sid</a>) or of
  a subject (see <a href="../modules/resty.session.html#instance:set_subject">session:set_subject</a>) that were
@@ -1809,7 +1803,7 @@ session:<span class="function-name">set_issuer</span>(id_token.iss)</pre>
 </div> <!-- id="main" -->
 <div id="about">
 <i>generated by <a href="http://github.com/lunarmodules/LDoc">LDoc 1.5.0</a></i>
-<i style="float:right;">Last updated 2026-12-15 14:58:06 </i>
+<i style="float:right;">Last updated 2026-12-15 15:11:03 </i>
 </div> <!-- id="about" -->
 </div> <!-- id="container" -->
 </body>

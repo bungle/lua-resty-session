@@ -2,7 +2,7 @@
 
 All notable changes to `lua-resty-session` will be documented in this file.
 
-## [Unreleased]
+## [4.5.1] - 2026-12-15
 ### Fixed
 - fix(session): `storage = "cookie"` (or `false`) and `revocation = false` passed to `session.new`
   (or to the other constructors and helpers) did not override the `storage` and `revocation`
