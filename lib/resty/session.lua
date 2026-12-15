@@ -4027,14 +4027,11 @@ local function opt(configuration, name, default)
       value = value and sha256_subject or encode_base64url
 
     elseif name == "bind" then
-      local count = #value
-      if count > 0 then
-        local flags = FLAGS_NONE
-        for i = 1, count do
-          flags = set_flag(flags, assert(BINDS[value[i]], "invalid bind"))
-        end
-        value = flags
+      local flags = FLAGS_NONE
+      for i = 1, #value do
+        flags = set_flag(flags, assert(BINDS[value[i]], "invalid bind"))
       end
+      value = flags
 
     elseif name == "request_headers" or name == "response_headers" then
       local count = #value
@@ -4045,21 +4042,22 @@ local function opt(configuration, name, default)
       end
 
     elseif name == "storage" then
-      if value == false then
-        value = nil
+      -- `false` (not `nil`), so that a cookie storage overrides the default
+      if value == false or value == "cookie" then
+        return false
+      end
 
+      local t = type(value)
+      if t == "string" then
+        value = load_storage(value, configuration)
       else
-        local t = type(value)
-        if t == "string" then
-          value = load_storage(value, configuration)
-        else
-          assert(t == "table", "invalid session storage")
-        end
+        assert(t == "table", "invalid session storage")
       end
 
     elseif name == "revocation" then
+      -- `false` (not `nil`), so that a disabled revocation overrides the default
       if value == false then
-        value = nil
+        return false
 
       else
         local t = type(value)
@@ -4158,8 +4156,8 @@ function session.init(configuration)
   DEFAULTS.flags                      = opt(configuration, "bind", FLAGS_NONE)
   DEFAULTS.request_headers            = opt(configuration, "request_headers")
   DEFAULTS.response_headers           = opt(configuration, "response_headers")
-  DEFAULTS.storage                    = opt(configuration, "storage")
-  DEFAULTS.revocation                 = opt(configuration, "revocation")
+  DEFAULTS.storage                    = opt(configuration, "storage") or nil
+  DEFAULTS.revocation                 = opt(configuration, "revocation") or nil
   DEFAULTS.revocation_fail_mode       = opt(configuration, "revocation_fail_mode", "open")
   DEFAULTS.revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl", 5)
   DEFAULTS.revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", 5)
@@ -4225,8 +4223,8 @@ function session.new(configuration)
   local flags                      = opt(configuration, "bind",                       DEFAULTS.flags)
   local request_headers            = opt(configuration, "request_headers",            DEFAULTS.request_headers)
   local response_headers           = opt(configuration, "response_headers",           DEFAULTS.response_headers)
-  local storage                    = opt(configuration, "storage",                    DEFAULTS.storage)
-  local revocation                 = opt(configuration, "revocation",                 DEFAULTS.revocation)
+  local storage                    = opt(configuration, "storage",                    DEFAULTS.storage) or nil
+  local revocation                 = opt(configuration, "revocation",                 DEFAULTS.revocation) or nil
   local revocation_fail_mode       = opt(configuration, "revocation_fail_mode",       DEFAULTS.revocation_fail_mode)
   local revocation_cache_ttl       = opt(configuration, "revocation_cache_ttl",       DEFAULTS.revocation_cache_ttl)
   local revocation_error_cache_ttl = opt(configuration, "revocation_error_cache_ttl", DEFAULTS.revocation_error_cache_ttl)

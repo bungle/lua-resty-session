@@ -59,7 +59,7 @@ local table_is_empty do
     table_is_empty = function(t)
       local typ = type(t)
       assert(typ == "table", "bad argument #1 to 'isempty' (table expected, got " .. typ .. ")")
-      return next(t) and true or false
+      return next(t) == nil
     end
   end
 end
@@ -932,19 +932,19 @@ local load_storage do
       if not MEMCACHED then
         MEMCACHED = require("resty.session.memcached")
       end
-      return MEMCACHED.new(configuration and configuration.memcached or configuration.memcache)
+      return MEMCACHED.new(configuration and (configuration.memcached or configuration.memcache))
 
     elseif storage == "mysql" or storage == "mariadb" then
       if not MYSQL then
         MYSQL = require("resty.session.mysql")
       end
-      return MYSQL.new(configuration and configuration.mysql or configuration.mariadb)
+      return MYSQL.new(configuration and (configuration.mysql or configuration.mariadb))
 
     elseif storage == "postgres" or storage == "postgresql" then
       if not POSTGRES then
         POSTGRES = require("resty.session.postgres")
       end
-      return POSTGRES.new(configuration and configuration.postgres or configuration.postgresql)
+      return POSTGRES.new(configuration and (configuration.postgres or configuration.postgresql))
 
     elseif storage == "redis" then
       local cfg = configuration and configuration.redis
