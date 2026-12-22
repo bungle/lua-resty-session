@@ -162,7 +162,7 @@ All notable changes to `lua-resty-session` will be documented in this file.
 
 ## [4.1.2] - 2025-06-11
 ### Fixed
-- fix(sesssion): revert caching hmac instance (fix #194, #196)
+- fix(session): revert caching hmac instance (fix #194, #196)
 
 
 ## [4.1.1] - 2025-04-15
@@ -447,7 +447,7 @@ All notable changes to `lua-resty-session` will be documented in this file.
 ## [2.12] - 2016-11-21
 ### Added
 - Implemented pluggable session identifier generators.
-- Implemented random session idenfier generator.
+- Implemented random session identifier generator.
 
 ### Changed
 - Now checks if headers were already sent before trying to set the
@@ -647,7 +647,7 @@ All notable changes to `lua-resty-session` will be documented in this file.
 
 ### Changed
 - Simplied a code a lot (e.g. internal setcookie and getcookie functions are
-  now cleaner). Removed a lot of unneccessary lines from session.start by
+  now cleaner). Removed a lot of unnecessary lines from session.start by
   adding configs directly to session prototype.
 
 
